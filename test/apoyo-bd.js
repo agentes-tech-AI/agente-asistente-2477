@@ -2,7 +2,8 @@
 //
 //  - Si están definidas TEST_PGHOST, TEST_PGPORT, TEST_PGDATABASE, TEST_PGUSER y TEST_PGPASSWORD,
 //    se usa esa base. Sus tablas se VACÍAN en cada prueba: el nombre de la base debe contener
-//    "test" o "prueba" (protección contra apuntar por error a producción).
+//    "test" o "prueba" (protección contra apuntar por error a producción). Como todos los archivos
+//    de prueba comparten esa base, `npm test` los corre de a uno (--test-concurrency=1).
 //  - Si no, se levanta un PostgreSQL temporal con el paquete embedded-postgres, si está instalado:
 //      npm install --no-save embedded-postgres
 //  - Si no hay ninguna de las dos, devuelve null y las pruebas de conversación se omiten.

@@ -195,7 +195,7 @@ async function initSchema() {
   // Seed estados iniciales (sin por_cancelar ni cancelado — esos van en pago)
   const estadosSeed = [
     {n:'no_iniciado',    l:'No iniciado',             o:1},
-    {n:'en_revision',    l:'En revision',             o:2},
+    {n:'en_revision',    l:'En revisión',           o:2},
     {n:'espera_repuestos',l:'En espera de repuestos', o:3},
     {n:'espera_usuario', l:'En espera de respuesta',  o:4},
     {n:'listo_recoger',  l:'Listo para recoger',      o:5},
