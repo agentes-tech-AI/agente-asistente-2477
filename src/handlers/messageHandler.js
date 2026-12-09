@@ -7,7 +7,7 @@
 // con una persona») y el asistente lo atiende sin perder el paso en que estaba.
 const { query, execute, nextTicketNumber } = require('../data/database');
 const { getSession, updateSession, logMessage, getHistory } = require('../services/sessionManager');
-const { askAI, buscarFAQ } = require('../services/aiService');
+const { askAI, buscarFAQ, iaDisponible } = require('../services/aiService');
 const nlu                  = require('../services/nlu');
 const { norm, contarPalabras } = require('../services/texto');
 const { checkLimit, typingDelay } = require('../services/rateLimiter');
@@ -382,9 +382,15 @@ async function flujoCliente(phone, text, nl, session) {
       await typingDelay(200);
       return enviar(phone, `Entendido, no hay problema.\n\n${menuPrincipal(session.name, ticketDe(session))}`, 'menu');
   }
-  if (nl.entidades.numero_caso) return handleQueryCasoInput(phone, nl.entidades.numero_caso, session);
+  if (nl.entidades.numero_caso) return handleQueryCasoInput(phone, nl.entidades.numero_caso, session, text);
   // En plena cotización, "mi caso es que…" no es una consulta de caso (salvo que la IA lo entienda así)
-  if (nl.intencion === 'estado_caso' && (estado !== 'contact' || nl.fuente === 'ia')) return consultarMisCasos(phone, session);
+  if (nl.intencion === 'estado_caso' && (estado !== 'contact' || nl.fuente === 'ia')) return consultarMisCasos(phone, session, text);
+  // Pregunta de seguimiento sobre el caso que se acaba de mostrar ("¿y qué fue lo que pasó?")
+  if (estado === 'menu' && ['consulta', 'otro'].includes(nl.intencion) && casoVistoReciente(session) && iaDisponible()) {
+    const casos = await casosPropiosPorNumero(phone, session.context.caso_visto.numero);
+    const respuesta = await responderSobreCasos(phone, text, session, casos);
+    if (respuesta) return respuesta;
+  }
 
   switch (estado) {
     case 'services':       return handleServices(phone, text, nl, session);
@@ -420,7 +426,7 @@ async function atenderIntencion(phone, text, nl, session, estadoConsulta) {
     case 'servicios':      return mostrarServicios(phone, text, nl, session);
     case 'disponibilidad': return mostrarDisponibilidad(phone);
     case 'cotizacion':     return iniciarCotizacion(phone, session, nl.entidades);
-    case 'estado_caso':    return consultarMisCasos(phone, session);
+    case 'estado_caso':    return consultarMisCasos(phone, session, text);
     case 'especialista':   return derivarEspecialista(phone, session);
     default:               return responderConsulta(phone, text, session, estadoConsulta);
   }
@@ -453,12 +459,12 @@ async function opcionMenu(phone, opcion, session) {
 // Respuesta en lenguaje natural: IA → pregunta frecuente → mensaje de ayuda
 // Twilio espera la respuesta del webhook ~15 s. Entender el mensaje y responderlo con IA debe
 // caber en RESPUESTA_MAX_MS; si no queda tiempo para la IA se responde con las preguntas frecuentes.
-const presupuestoMs = () => parseInt(process.env.RESPUESTA_MAX_MS || '12000', 10);
+const presupuestoMs  = () => parseInt(process.env.RESPUESTA_MAX_MS || '12000', 10);
+const tiempoRestante = session => presupuestoMs() - (Date.now() - (session.recibidoEn || Date.now()));
 
 async function responderTexto(phone, text, session) {
   const history = await historialPrevio(phone, text, 9);
-  const tiempoMaxMs = presupuestoMs() - (Date.now() - (session.recibidoEn || Date.now()));
-  const ia = await askAI(text, history, { nombre: session.name, tiempoMaxMs });
+  const ia = await askAI(text, history, { nombre: session.name, tiempoMaxMs: tiempoRestante(session) });
   if (ia) return ia;
   const [faq] = await buscarFAQ(text);
   return faq ? faq.answer : null;
@@ -811,14 +817,20 @@ function esCasoDelRemitente(caso, remitente) {
   return !!remitente && [caso.ticket_phone, caso.phone].some(p => destinoWhatsApp(p) === remitente);
 }
 
+// Problema que contó el cliente: el del caso o, si no se registró, el de su solicitud (ticket)
+const problemaDelCaso = caso =>
+  caso.symptom || (/Problema:\s*([^|]+)/.exec(caso.ticket_summary || '') || [])[1]?.trim() || null;
+
 async function textoDetalleCaso(caso) {
-  const estado = await labelEstadoCaso(caso.status);
-  const pago   = await labelEstadoPago(caso.pago);
+  const estado   = await labelEstadoCaso(caso.status);
+  const pago     = await labelEstadoPago(caso.pago);
+  const problema = problemaDelCaso(caso);
   return `📋 *Estado de su caso*\n\n` +
     `🔢 N° caso: *${caso.caso_number}*\n` +
     (caso.ticket_number ? `🎫 Ticket: ${caso.ticket_number}\n` : '') +
     `👤 Solicitante: *${caso.name || '—'}*\n` +
     `📱 Dispositivo: ${caso.device || '—'}\n` +
+    (problema ? `⚠️ Problema reportado: ${problema}\n` : '') +
     (caso.resumen ? `🩺 Diagnóstico: ${caso.resumen}\n` : '') +
     `🔧 Técnico: ${caso.technician || 'Sin asignar'}\n` +
     `📊 Estado: *${estado || '—'}*\n` +
@@ -827,35 +839,107 @@ async function textoDetalleCaso(caso) {
     `\n_Para más información: ${SITE_URL}_\n_Escriba *menú* para volver._`;
 }
 
-// Detalle de un caso por número (CASO-XXXX o RTD-XXXX), solo si pertenece a quien consulta
-async function textoConsultaCaso(phone, numero, session) {
-  const name = session.name || 'cliente';
-  // Coincidencia exacta; por ticket se toma el caso más reciente de los que le pertenecen
-  const candidatos = await query(
-    `SELECT c.*, t.phone AS ticket_phone
+// Casos con ese número exacto (CASO-XXXX) o de ese ticket (RTD-XXXX); sin filtrar por dueño
+async function casosPorNumero(numero) {
+  return query(
+    `SELECT c.*, t.phone AS ticket_phone, t.summary AS ticket_summary
        FROM casos c LEFT JOIN tickets t ON t.ticket_number = c.ticket_number
       WHERE UPPER(c.caso_number) = $1 OR UPPER(c.ticket_number) = $1
       ORDER BY c.created_at DESC LIMIT 20`,
     [numero]
   );
-  const caso = candidatos.find(c => esCasoDelRemitente(c, destinoWhatsApp(phone)));
-  if (caso) return textoDetalleCaso(caso);
+}
 
-  if (candidatos.length) {
+// Los casos con ese número que pertenecen a quien escribe (registra el intento si son de otro)
+async function casosPropiosPorNumero(phone, numero) {
+  const candidatos = await casosPorNumero(numero);
+  const propios = candidatos.filter(c => esCasoDelRemitente(c, destinoWhatsApp(phone)));
+  if (!propios.length && candidatos.length) {
     console.warn(`[CASO] ${phone} consultó ${numero}, que no le pertenece`);
     trackEvent('ConsultaCasoAjena', { phone, numero });
   }
-  // Mismo mensaje si no existe o si es de otro cliente: no se revela que el número existe
-  return `Estimado/a *${name}*, no encontramos un caso *${numero}* asociado a este número de WhatsApp.\n\n` +
-    `Verifique el número (formato CASO-XXXX o RTD-XXXX). Si su caso se registró con otro número, ` +
-    `consúltelo desde ese WhatsApp o escriba *menú* y elija la opción 5 para hablar con un especialista.`;
+  return propios;
 }
 
-async function handleQueryCasoInput(phone, numero, session) {
-  const texto = await textoConsultaCaso(phone, numero, session);
-  await typingDelay(300);
-  return enviar(phone, texto, 'menu');
+// Mismo mensaje si no existe o si es de otro cliente: no se revela que el número existe
+const textoCasoNoEncontrado = (session, numero) =>
+  `Estimado/a *${session.name || 'cliente'}*, no encontramos un caso *${numero}* asociado a este número de WhatsApp.\n\n` +
+  `Verifique el número (formato CASO-XXXX o RTD-XXXX). Si su caso se registró con otro número, ` +
+  `consúltelo desde ese WhatsApp o escriba *menú* y elija la opción 5 para hablar con un especialista.`;
+
+// Detalle de un caso por número, solo si pertenece a quien consulta. Por ticket se toma el más reciente.
+async function textoConsultaCaso(phone, numero, session) {
+  const [caso] = await casosPropiosPorNumero(phone, numero);
+  return caso ? textoDetalleCaso(caso) : textoCasoNoEncontrado(session, numero);
 }
+
+async function handleQueryCasoInput(phone, numero, session, text = '') {
+  const casos = await casosPropiosPorNumero(phone, numero);
+  if (casos.length && esPreguntaConcreta(text)) {
+    const respuesta = await responderSobreCasos(phone, text, session, casos);
+    if (respuesta) return respuesta;
+  }
+  await typingDelay(300);
+  if (!casos.length) return enviar(phone, textoCasoNoEncontrado(session, numero), 'menu');
+  return enviar(phone, await textoDetalleCaso(casos[0]), 'menu', conCasoVisto(session, casos[0].caso_number));
+}
+
+// ── Preguntas concretas sobre el caso ("¿cuál fue el problema?", "¿ya puedo recogerlo?") ──
+// Las responde la IA con los datos de los casos del propio cliente. Sin IA, o si falla, se
+// muestra la ficha del caso. "¿Cómo va mi caso?" o solo el número también muestran la ficha.
+const PALABRAS_CONSULTA_GENERICA = new Set((
+  'hola buenas buenos dias tardes noches quiero quisiera deseo necesito saber ver consultar revisar conocer ' +
+  'me puede puedes podria podrian decir indicar informar el la los las cual es estado status situacion de del ' +
+  'mi mis su sus caso casos ticket equipo solicitud pedido numero nro como va esta por favor porfa gracias y a'
+).split(' '));
+
+function esPreguntaConcreta(text) {
+  const n = norm(text).replace(/\b(caso|rtd|ticket)\s?\d+\b/g, ' ').replace(/\b\d+\b/g, ' ');
+  return n.split(' ').some(p => p && !PALABRAS_CONSULTA_GENERICA.has(p));
+}
+
+// Datos de los casos en texto para la IA (solo casos ya verificados como del cliente)
+async function textoDatosCasos(casos) {
+  const fecha = d => (d ? new Date(d).toLocaleDateString('es-PE', { timeZone: 'America/Lima', day: 'numeric', month: 'long', year: 'numeric' }) : '—');
+  const bloques = [];
+  for (const c of casos) {
+    bloques.push([
+      `Caso ${c.caso_number}${c.ticket_number ? ` (ticket ${c.ticket_number})` : ''}`,
+      `Dispositivo: ${c.device || 'no registrado'}`,
+      `Problema reportado por el cliente: ${problemaDelCaso(c) || 'aún no registrado'}`,
+      `Diagnóstico del técnico: ${c.resumen || 'aún no registrado'}`,
+      `Observaciones del técnico: ${c.description || 'ninguna'}`,
+      `Estado: ${(await labelEstadoCaso(c.status)) || c.status || '—'}`,
+      `Pago: ${(await labelEstadoPago(c.pago)) || 'sin registrar'}`,
+      `Técnico asignado: ${c.technician || 'Sin asignar'}`,
+      `Registrado el ${fecha(c.created_at)}; última actualización el ${fecha(c.updated_at)}`,
+    ].map(l => `- ${l}`).join('\n'));
+  }
+  return bloques.join('\n\n');
+}
+
+// Responde con IA una pregunta sobre `casos`, que deben ser del propio cliente (casosDelRemitente /
+// casosPropiosPorNumero). Devuelve null sin IA, sin casos o sin respuesta: quien llama muestra la ficha.
+async function responderSobreCasos(phone, text, session, casosDelCliente) {
+  const casos = (casosDelCliente || []).slice(0, 5);
+  if (!casos.length || !iaDisponible()) return null;
+  const history   = await historialPrevio(phone, text, 6);
+  const respuesta = await askAI(text, history, {
+    nombre: session.name, tiempoMaxMs: tiempoRestante(session), casos: await textoDatosCasos(casos),
+  });
+  if (!respuesta) return null;
+  trackEvent('PreguntaCasoRespondida', { phone, casos: casos.length });
+  await typingDelay(300);
+  return enviar(phone, respuesta, 'menu', casos.length === 1 ? conCasoVisto(session, casos[0].caso_number) : ctxBase(session));
+}
+
+// Recuerda el caso mostrado para entender preguntas de seguimiento ("¿y qué pasó?")
+const MINUTOS_CASO_VISTO = 30;
+const conCasoVisto = (session, numero) => ({ ...ctxBase(session), caso_visto: { numero, en: Date.now() } });
+const casoVistoReciente = session => {
+  const v = session.context?.caso_visto;
+  return !!(v?.numero && Date.now() - (v.en || 0) < MINUTOS_CASO_VISTO * 60000);
+};
 
 // Casos de quien escribe, sin que tenga que dar el número
 async function casosDelRemitente(phone) {
@@ -864,7 +948,7 @@ async function casosDelRemitente(phone) {
   const m = /^whatsapp:\+(\d+)$/.exec(remitente);
   const variantes = m ? [m[1], m[1].startsWith('51') ? m[1].slice(2) : null].filter(Boolean) : [];
   const rows = await query(
-    `SELECT c.*, t.phone AS ticket_phone
+    `SELECT c.*, t.phone AS ticket_phone, t.summary AS ticket_summary
        FROM casos c LEFT JOIN tickets t ON t.ticket_number = c.ticket_number
       WHERE t.phone = $1 OR c.phone = $1
          OR regexp_replace(COALESCE(c.phone, ''), '\\D', '', 'g') = ANY($2::text[])
@@ -874,9 +958,9 @@ async function casosDelRemitente(phone) {
   return rows.filter(c => esCasoDelRemitente(c, remitente));
 }
 
-async function textoMisCasos(phone, session) {
+async function textoMisCasos(phone, session, casosDelCliente = null) {
   const name  = session.name || 'cliente';
-  const casos = await casosDelRemitente(phone);
+  const casos = casosDelCliente || await casosDelRemitente(phone);
   if (!casos.length) {
     return { casos, texto:
       `Estimado/a *${name}*, no encontramos casos registrados para este número de WhatsApp.\n\n` +
@@ -891,9 +975,15 @@ async function textoMisCasos(phone, session) {
     `Escriba el número del caso para ver el detalle (por ejemplo: ${casos[0].caso_number}).` };
 }
 
-async function consultarMisCasos(phone, session) {
-  const { casos, texto } = await textoMisCasos(phone, session);
+async function consultarMisCasos(phone, session, text = '') {
+  const casos = await casosDelRemitente(phone);
+  if (casos.length && esPreguntaConcreta(text)) {
+    const respuesta = await responderSobreCasos(phone, text, session, casos);
+    if (respuesta) return respuesta;
+  }
+  const { texto } = await textoMisCasos(phone, session, casos);
   await typingDelay(300);
+  if (casos.length === 1) return enviar(phone, texto, 'menu', conCasoVisto(session, casos[0].caso_number));
   return enviar(phone, texto, casos.length > 1 ? 'query_caso' : 'menu');
 }
 
@@ -902,7 +992,9 @@ async function handleQueryCasoState(phone, text, nl, session) {
   const t = text.trim();
   if (/^\d{1,6}$/.test(t)) return handleQueryCasoInput(phone, nlu.normalizarNumeroCaso(`caso ${t}`), session);
   // "no lo tengo", "no sé", "mi caso": se buscan los casos de este número
-  if (['otro', 'negar', 'consulta', 'datos'].includes(nl.intencion)) return consultarMisCasos(phone, session);
+  if (['otro', 'negar', 'datos'].includes(nl.intencion)) return consultarMisCasos(phone, session);
+  // Una pregunta sobre sus casos ("¿cuál ya está listo?") se responde con sus datos
+  if (nl.intencion === 'consulta') return consultarMisCasos(phone, session, text);
   return atenderIntencion(phone, text, nl, session, 'menu');
 }
 

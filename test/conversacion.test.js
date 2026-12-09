@@ -51,16 +51,18 @@ async function registrar(phone, { name = 'Ana Pérez', email = 'ana@correo.pe', 
   await db.execute(`INSERT INTO tickets (ticket_number,phone,name,email,contact_phone) VALUES ($1,$2,$3,$4,$5)`, [num, phone, name, email, cel]);
 }
 
-async function crearCaso(numero, { num = null, phone = '', device = 'Disco de Ana', status = 'en_revision', diasAtras = 0 } = {}) {
+async function crearCaso(numero, { num = null, phone = '', device = 'Disco de Ana', status = 'en_revision', diasAtras = 0,
+  symptom = null, description = null, resumen = null, pago = null } = {}) {
   await db.execute(
-    `INSERT INTO casos (caso_number,ticket_number,phone,name,device,status,created_at)
-     VALUES ($1,$2,$3,'Cliente',$4,$5, NOW() - ($6 || ' days')::interval)`,
-    [numero, num, phone, device, status, String(diasAtras)]);
+    `INSERT INTO casos (caso_number,ticket_number,phone,name,device,status,created_at,symptom,description,resumen,pago)
+     VALUES ($1,$2,$3,'Cliente',$4,$5, NOW() - ($6 || ' days')::interval, $7, $8, $9, $10)`,
+    [numero, num, phone, device, status, String(diasAtras), symptom, description, resumen, pago]);
 }
 
-// IA simulada: `clasificar(mensaje)` responde a la comprensión, `responder(mensaje)` a las consultas
+// IA simulada: `clasificar(mensaje)` responde a la comprensión, `responder(mensaje)` a las consultas.
+// `llamadas.instrucciones` guarda lo que recibió la IA para responder (incluye los datos de casos).
 function iaSimulada({ clasificar = () => ({ intencion: 'otro' }), responder = () => 'RESPUESTA DE LA IA' } = {}) {
-  const llamadas = { clasificar: 0, responder: 0, tiempos: [] };
+  const llamadas = { clasificar: 0, responder: 0, tiempos: [], instrucciones: [] };
   ai.__setClientParaPruebas({ chat: { completions: { create: async (params, opciones = {}) => {
     const ultimo = params.messages[params.messages.length - 1].content;
     if (params.response_format) {
@@ -69,6 +71,7 @@ function iaSimulada({ clasificar = () => ({ intencion: 'otro' }), responder = ()
     }
     llamadas.responder++;
     llamadas.tiempos.push(opciones.timeout);
+    llamadas.instrucciones.push(params.messages[0].content);
     return { choices: [{ message: { content: await responder(ultimo) } }] };
   } } } });
   return llamadas;
@@ -429,5 +432,100 @@ describe('Con IA (simulada)', () => {
     const r = await enviar('es el mismo de siempre');
     assert.match(r, /correo electrónico válido/);
     assert.equal((await conversacion(A)).context.pending_email, undefined);
+  });
+});
+
+// ─────────────────────────────────────────────────────────────
+describe('Preguntas sobre el caso', () => {
+  const CASO_ANA = { num: 'RTD-0001', device: 'HD-SEAGATE', status: 'listo_recoger', pago: 'pagado',
+    symptom: 'No enciende después de una caída', description: 'Se reemplazó el cabezal', resumen: 'Daño físico en cabezales' };
+
+  prueba('sin IA, la ficha muestra el problema reportado y el diagnóstico', async () => {
+    await registrar(A);
+    await crearCaso('CASO-0001', CASO_ANA);
+    const r = await chat(A)('me puedes confirmar cuál es el estado, cuál fue el problema');
+    assert.match(r, /Estado de su caso/);
+    assert.match(r, /Problema reportado: No enciende después de una caída/);
+    assert.match(r, /Diagnóstico: Daño físico en cabezales/);
+  });
+
+  prueba('si el caso no tiene el problema, se toma el de la solicitud del cliente', async () => {
+    await registrar(A);
+    await db.execute(`UPDATE tickets SET summary=$1 WHERE ticket_number='RTD-0001'`, ['Dispositivo: Disco duro | Problema: Hace ruido | Urgencia: Normal']);
+    await crearCaso('CASO-0001', { num: 'RTD-0001' });
+    assert.match(await chat(A)('¿cómo va mi caso?'), /Problema reportado: Hace ruido/);
+  });
+
+  prueba('una pregunta concreta la responde la IA con los datos de su caso', async () => {
+    await registrar(A);
+    await crearCaso('CASO-0001', CASO_ANA);
+    const llamadas = iaSimulada({
+      clasificar: () => ({ intencion: 'estado_caso' }),
+      responder:  () => 'Su caso CASO-0001 está listo para recoger. El problema fue un daño físico en los cabezales.',
+    });
+    const r = await chat(A)('me puedes confirmar cuál es el estado, cuál fue el problema');
+    assert.match(r, /daño físico en los cabezales/);
+    assert.doesNotMatch(r, /Estado de su caso/);
+    const datos = llamadas.instrucciones[0];
+    for (const dato of ['CASO-0001', 'HD-SEAGATE', 'No enciende después de una caída', 'Daño físico en cabezales', 'Se reemplazó el cabezal', 'Listo para recoger']) {
+      assert.ok(datos.includes(dato), `la IA debería recibir «${dato}»`);
+    }
+  });
+
+  prueba('"¿cómo va mi caso?" sigue mostrando la ficha aunque haya IA', async () => {
+    await registrar(A);
+    await crearCaso('CASO-0001', CASO_ANA);
+    const llamadas = iaSimulada({ clasificar: () => ({ intencion: 'estado_caso' }) });
+    assert.match(await chat(A)('¿cómo va mi caso?'), /Estado de su caso/);
+    assert.match(await chat(A)('CASO-0001'), /Estado de su caso/);
+    assert.equal(llamadas.responder, 0);
+  });
+
+  prueba('una pregunta de seguimiento después de la ficha se responde sobre ese caso', async () => {
+    await registrar(A);
+    await crearCaso('CASO-0001', CASO_ANA);
+    await crearCaso('CASO-0002', { phone: '+51911111111', device: 'USB de Ana', diasAtras: 5 });
+    const llamadas = iaSimulada({
+      clasificar: m => ({ intencion: /caso/i.test(m) ? 'estado_caso' : 'consulta' }),
+      responder:  () => 'Se trató de un daño físico en los cabezales.',
+    });
+    assert.match(await chat(A)('estado del caso 1'), /Estado de su caso/);
+    const r = await chat(A)('¿y qué fue lo que pasó?');
+    assert.equal(r, 'Se trató de un daño físico en los cabezales.');
+    assert.ok(llamadas.instrucciones[0].includes('CASO-0001'));
+    assert.ok(!llamadas.instrucciones[0].includes('USB de Ana'), 'solo el caso que se estaba viendo');
+  });
+
+  prueba('la IA solo recibe los casos del propio cliente', async () => {
+    await registrar(A);
+    await registrar(X, { name: 'Xavier', email: 'x@correo.pe', num: 'RTD-0002' });
+    await crearCaso('CASO-0001', CASO_ANA);
+    await crearCaso('CASO-0002', { num: 'RTD-0002', device: 'Laptop de Xavier', symptom: 'Pantalla azul' });
+    const llamadas = iaSimulada({ clasificar: () => ({ intencion: 'estado_caso' }) });
+    await chat(X)('¿cuál fue el problema de mi equipo?');
+    assert.ok(llamadas.instrucciones[0].includes('Laptop de Xavier'));
+    assert.ok(!/CASO-0001|HD-SEAGATE|cabezal/.test(llamadas.instrucciones[0]), 'no debe incluir el caso de otro cliente');
+    // Preguntar por el caso de otro cliente: mismo mensaje que si no existiera y sin llamar a la IA
+    const r = await chat(X)('¿qué pasó con el caso 1? ¿cuál fue el problema?');
+    assert.match(r, /no encontramos un caso/);
+    assert.equal(llamadas.responder, 1);
+  });
+
+  prueba('con varios casos, la IA recibe todos los suyos para responder', async () => {
+    await registrar(A);
+    await crearCaso('CASO-0001', CASO_ANA);
+    await crearCaso('CASO-0002', { phone: '+51911111111', device: 'USB de Ana', diasAtras: 5 });
+    const llamadas = iaSimulada({ clasificar: () => ({ intencion: 'estado_caso' }), responder: () => 'El CASO-0001 ya está listo.' });
+    assert.equal(await chat(A)('¿cuál de mis equipos ya está listo para recoger?'), 'El CASO-0001 ya está listo.');
+    assert.ok(llamadas.instrucciones[0].includes('CASO-0001') && llamadas.instrucciones[0].includes('CASO-0002'));
+  });
+
+  prueba('si la IA falla, muestra la ficha', async () => {
+    await registrar(A);
+    await crearCaso('CASO-0001', CASO_ANA);
+    iaSimulada({ clasificar: () => ({ intencion: 'estado_caso' }), responder: () => { throw new Error('timeout'); } });
+    const r = await chat(A)('¿cuál fue el problema de mi disco?');
+    assert.match(r, /Estado de su caso/);
+    assert.match(r, /Problema reportado/);
   });
 });
