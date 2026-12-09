@@ -13,12 +13,14 @@ async function getSession(phone) {
   } catch (_) {}
 
   let row = await queryOne('SELECT * FROM conversations WHERE phone = $1', [phone]);
+  let nueva = false;
   if (!row) {
     await execute(
       `INSERT INTO conversations (phone, state, context) VALUES ($1,'welcome','{}') ON CONFLICT (phone) DO NOTHING`,
       [phone]
     );
     row = await queryOne('SELECT * FROM conversations WHERE phone = $1', [phone]);
+    nueva = true;
   }
 
   const session = {
@@ -33,7 +35,8 @@ async function getSession(phone) {
   };
 
   try { await redis.setex(key, TTL, JSON.stringify(session)); } catch (_) {}
-  return session;
+  // `nueva` (primer mensaje de la conversación) no se guarda en caché: solo vale para este mensaje
+  return nueva ? { ...session, nueva: true } : session;
 }
 
 async function updateSession(phone, updates) {
