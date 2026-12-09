@@ -1,0 +1,53 @@
+# Corre las pruebas automatizadas (npm test) en cada pull request y en cada push a main.
+# No despliega nada: el despliegue sigue en main_webappblueberry.yml.
+name: Pruebas
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+jobs:
+  pruebas:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    # Base PostgreSQL desechable para las pruebas de conversación
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: asistente_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      TEST_PGHOST: localhost
+      TEST_PGPORT: '5432'
+      TEST_PGDATABASE: asistente_test
+      TEST_PGUSER: postgres
+      TEST_PGPASSWORD: postgres
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node.js version
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22.x'
+          cache: npm
+
+      - run: npm ci
+
+      - name: Pruebas (comprensión y conversaciones)
+        run: npm test

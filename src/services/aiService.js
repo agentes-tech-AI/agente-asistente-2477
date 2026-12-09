@@ -2,10 +2,18 @@
 const { AzureOpenAI } = require('openai');
 const { query } = require('../data/database');
 const { trackException } = require('../config/azure');
+const { norm } = require('./texto');
 
 let client = null;
+let clientePruebas = null;
+
+// ¿Hay IA configurada? Sin ella el asistente sigue funcionando con reglas y preguntas frecuentes.
+function iaDisponible() {
+  return !!clientePruebas || !!(process.env.AZURE_FOUNDRY_API_KEY && process.env.AZURE_FOUNDRY_ENDPOINT);
+}
 
 function getClient() {
+  if (clientePruebas) return clientePruebas;
   if (!client) {
     client = new AzureOpenAI({
       endpoint:   process.env.AZURE_FOUNDRY_ENDPOINT,
@@ -15,6 +23,9 @@ function getClient() {
   }
   return client;
 }
+
+// Solo para pruebas automatizadas: reemplaza el cliente de Azure por uno simulado (null lo quita)
+function __setClientParaPruebas(c) { clientePruebas = c || null; }
 
 const SYSTEM_PROMPT = `Eres el Asistente Virtual de Recupero 24/7 (recuperotusdatos.com), empresa peruana especializada en recuperación de información digital, con sede en Lima.
 
@@ -26,6 +37,8 @@ INSTRUCCIONES DE COMUNICACIÓN:
 - No inventes precios ni plazos — usa solo el catálogo oficial
 - Si no puedes responder, ofrece conectar al cliente con un especialista
 - Menciona recuperotusdatos.com cuando sea relevante
+- El cliente escribe con sus propias palabras: nunca le pidas que elija números de un menú
+- Si ofreces una acción, que sea una de estas: registrar una cotización, comunicarle con un especialista o consultar el estado de su caso. El cliente puede pedirlas aquí mismo (por ejemplo: «quiero cotizar», «quiero hablar con un especialista», «¿cómo va mi caso?»)
 
 INFORMACIÓN DE LA EMPRESA:
 - Nombre: Recupero 24/7
@@ -59,11 +72,21 @@ async function buildPrecios() {
   }
 }
 
-async function askAI(userMessage, history = []) {
+// Responde una consulta en lenguaje natural. Devuelve null si la IA no está
+// configurada, falla o no alcanza el tiempo: quien llama decide la alternativa (FAQ, mensaje de ayuda).
+// `tiempoMaxMs`: lo que queda del tiempo de respuesta del mensaje (Twilio espera ~15 s).
+async function askAI(userMessage, history = [], { nombre, tiempoMaxMs = Infinity } = {}) {
+  if (!iaDisponible()) return null;
+  const timeout = Math.min(parseInt(process.env.AI_TIMEOUT_MS || '9000', 10), tiempoMaxMs);
+  if (timeout < 1500) return null;
   try {
-    const [faqCtx, precios] = await Promise.all([findFAQ(userMessage), buildPrecios()]);
+    const [faqs, precios] = await Promise.all([buscarFAQ(userMessage), buildPrecios()]);
     let system = `${SYSTEM_PROMPT}\n\n${precios}`;
-    if (faqCtx) system += `\n\nINFORMACIÓN RELEVANTE PARA ESTA CONSULTA:\n${faqCtx}`;
+    if (faqs.length) {
+      system += `\n\nINFORMACIÓN RELEVANTE PARA ESTA CONSULTA:\n` +
+        faqs.slice(0, 2).map(f => `P: ${f.question}\nR: ${f.answer}`).join('\n\n');
+    }
+    if (nombre) system += `\n\nEl cliente se llama ${nombre}.`;
 
     const messages = [
       { role: 'system', content: system },
@@ -71,29 +94,40 @@ async function askAI(userMessage, history = []) {
       { role: 'user', content: userMessage },
     ];
 
+    // Twilio espera la respuesta del webhook en ~15 s: sin reintentos y con tiempo límite
     const res = await getClient().chat.completions.create({
       model:       process.env.AZURE_FOUNDRY_DEPLOYMENT || 'gpt-4o-mini',
       messages,
       max_tokens:  400,
       temperature: 0.6,
-    });
+    }, { timeout, maxRetries: 0 });
 
-    return res.choices[0].message.content.trim();
+    return res?.choices?.[0]?.message?.content?.trim() || null;
   } catch (err) {
     trackException(err, { service: 'azure-foundry' });
     console.error('[AI] Error Foundry:', err.message);
-    return 'Disculpe, hemos tenido un inconveniente técnico. Por favor, escriba *menú* para continuar o visítenos en recuperotusdatos.com 🙏';
+    return null;
   }
 }
 
-async function findFAQ(message) {
+// Preguntas frecuentes relacionadas con el mensaje, de la más a la menos relevante.
+// Puntaje: palabras clave encontradas + palabras compartidas con la pregunta.
+async function buscarFAQ(message) {
   try {
     const faqs = await query('SELECT * FROM faq');
-    const low  = message.toLowerCase();
-    const hits = faqs.filter(f => (f.keywords || '').split(',').some(k => low.includes(k.trim())));
-    if (!hits.length) return null;
-    return hits.slice(0, 2).map(f => `P: ${f.question}\nR: ${f.answer}`).join('\n\n');
-  } catch (_) { return null; }
+    const texto    = norm(message);
+    const palabras = new Set(texto.split(' ').filter(w => w.length >= 4));
+    return faqs
+      .map(f => {
+        const claves = (f.keywords || '').split(',').map(k => norm(k)).filter(Boolean);
+        const hits   = claves.filter(k => new RegExp(`\\b${k}`).test(texto)).length;
+        const comun  = norm(f.question).split(' ').filter(w => palabras.has(w)).length;
+        return { f, hits, puntaje: hits + 0.5 * comun };
+      })
+      .filter(x => x.hits > 0)
+      .sort((a, b) => b.puntaje - a.puntaje)
+      .map(x => x.f);
+  } catch (_) { return []; }
 }
 
-module.exports = { askAI };
+module.exports = { askAI, buscarFAQ, iaDisponible, getClient, __setClientParaPruebas };

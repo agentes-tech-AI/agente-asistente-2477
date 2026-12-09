@@ -6,7 +6,9 @@
   "engines": { "node": ">=20.0.0" },
   "scripts": {
     "start": "node src/index.js",
-    "dev": "nodemon src/index.js"
+    "dev": "nodemon src/index.js",
+    "test": "node --test test/*.test.js",
+    "evaluar-nlu": "node scripts/evaluar-nlu.js"
   },
   "dependencies": {
     "applicationinsights": "^3.4.0",

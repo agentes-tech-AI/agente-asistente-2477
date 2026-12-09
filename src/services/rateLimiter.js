@@ -24,7 +24,10 @@ async function checkLimit(phone) {
   }
 }
 
+// Pausa "escribiendo…" para que el bot no responda de forma instantánea (anti-ban).
+// TYPING_DELAY_MS=0 la desactiva por completo (pruebas automatizadas).
 function typingDelay(extra = 0) {
+  if (DELAY <= 0) return Promise.resolve();
   const ms = DELAY + Math.floor(Math.random() * 400) + extra;
   return new Promise(r => setTimeout(r, ms));
 }

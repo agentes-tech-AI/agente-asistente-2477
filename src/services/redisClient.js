@@ -3,7 +3,15 @@ const Redis = require('ioredis');
 
 let client = null;
 
+// Sin REDIS_URL (desarrollo y pruebas) toda operación falla al instante y quien llama usa
+// su alternativa: la sesión se lee de PostgreSQL y el límite de mensajes no se aplica.
+// Así no se intenta conectar a un Redis local inexistente en cada mensaje.
+const SIN_REDIS = new Proxy({}, {
+  get: (_, prop) => (prop === 'then' ? undefined : () => Promise.reject(new Error('Redis no configurado'))),
+});
+
 function getRedis() {
+  if (!process.env.REDIS_URL) return SIN_REDIS;
   if (!client) {
     const host = (process.env.REDIS_URL || '')
       .replace('rediss://default:', '')
