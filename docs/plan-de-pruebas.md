@@ -19,6 +19,7 @@ Comprobar que el asistente entiende lo que el cliente escribe con sus propias pa
 | La cotización hacía siempre tres preguntas fijas. | Toma dispositivo, problema y urgencia de un solo mensaje o de varios, y solo pregunta lo que falta. |
 | «¿Cómo va mi caso?» exigía el número de caso. | Muestra los casos del propio cliente; con varios, los lista. |
 | Si pedía cotizar antes de registrarse, tenía que volver a pedirlo al terminar el registro. | Al terminar el registro continúa con lo que había pedido. |
+| La IA podía inventar datos de la empresa (respondió una dirección en Miraflores que no existe). | Solo da los datos oficiales (Santiago de Surco, horario, emergencias 24/7 previa coordinación); si una respuesta trae una dirección, distrito, teléfono, correo o web que no son oficiales, se descarta. |
 
 ## 3. Cómo entiende los mensajes
 
@@ -94,6 +95,13 @@ R = registro · A = atención · C = casos · S = seguridad y privacidad · I = 
 | I4 | La IA falla o tarda | Tiempo agotado | Se entiende con las reglas | N1, N2 |
 | I5 | La IA responde algo que no es JSON | Texto libre | Se usan las reglas | N1 |
 | I6 | Queda poco tiempo para responder | Tiempo restante < 1,5 s | No espera a la IA; responde con las preguntas frecuentes | N2 |
+| D1 | Instrucciones de la IA | Cualquier consulta | La IA recibe la ubicación (Santiago de Surco, Lima, Perú), el horario, las emergencias 24/7 previa coordinación, la regla «no inventar» y temperatura ≤ 0,3 | N2 |
+| D2 | La IA inventa una dirección | «cuál es la dirección» → «Av. José Larco 812, Of. 601, Miraflores» | Se descarta; responde con la ubicación oficial y ofrece un especialista; evento `RespuestaIADescartada` | N1, N2 |
+| D3 | Dato inventado en una respuesta anterior | El historial trae «Miraflores» y la IA lo repite | Se descarta: las respuestas anteriores del asistente no sirven de respaldo | N1, N2 |
+| D4 | La IA inventa un teléfono, correo o web | «(01) 445-7788», «ventas@…pe» | Se descarta; responde con las preguntas frecuentes | N1, N2 |
+| D5 | El cliente menciona su distrito | «vivo en Miraflores, ¿me queda cerca?» | Se acepta la respuesta que lo menciona | N1, N2 |
+| D6 | Sin falsos positivos | Precios, plazos, fechas, horas y números de caso o ticket | No se descartan | N1 |
+| D7 | Ubicación y horario sin IA | «¿cuál es la dirección?», «¿atienden los domingos?» | Respuesta fija con los datos oficiales | N1, N2 |
 
 ## 6. Criterios de aceptación
 
@@ -103,6 +111,7 @@ R = registro · A = atención · C = casos · S = seguridad y privacidad · I = 
 - **N5, primer mes:**
   - Los mensajes no entendidos (`MensajeNoEntendido`) son menos del 5 % de los entrantes.
   - Ningún evento `ConsultaCasoAjena` queda sin revisar.
+  - Ninguna respuesta enviada trae una dirección, teléfono, correo o web que no sea oficial. Revise los eventos `RespuestaIADescartada` para saber qué intentó inventar la IA.
   - Un mensaje en texto libre nunca recibe «elija una opción del 1 al 6» (solo se usa si escriben un número fuera del menú, como «7»).
 
 ## 7. Guion de prueba manual (N4)
@@ -126,6 +135,9 @@ Use un número que no esté registrado y otro que sí lo esté. Marque cada paso
 - [ ] «¿cuánto demora?» → responde y vuelve a pedir el síntoma.
 - [ ] «mejor no» → vuelve al menú.
 - [ ] «¿cómo va mi caso?» → muestra sus casos (o indica que no tiene).
+- [ ] «¿qué días atienden?» → lunes a viernes de 9:00 a.m. a 7:00 p.m. y sábados de 9:00 a.m. a 2:00 p.m.; emergencias 24/7 previa coordinación.
+- [ ] «¿cómo envío mi disco?» → en persona o por courier, sin inventar distritos ni direcciones.
+- [ ] «¿cuál es la dirección?» → Santiago de Surco, Lima, Perú; la dirección exacta la confirma un especialista. Nunca una calle ni otro distrito.
 - [ ] «¿me confirmas el estado y cuál fue el problema?» → responde con el problema y el estado de su caso, sin repetir la ficha.
 - [ ] «¿y cuándo lo puedo recoger?» → responde sobre ese mismo caso; si el dato no está registrado, lo dice y ofrece un especialista.
 - [ ] «estado del caso 9999» → «no encontramos un caso…».
@@ -240,6 +252,15 @@ WHERE o.direction = 'out'
 ORDER BY i.created_at DESC;
 ```
 
+**Respuestas de la IA descartadas por datos inventados** (qué intentó inventar):
+
+```kusto
+customEvents
+| where timestamp > ago(7d) and name == "RespuestaIADescartada"
+| project timestamp, motivo = tostring(customDimensions.motivo)
+| order by timestamp desc
+```
+
 **Intentos de ver casos ajenos:**
 
 ```kusto
@@ -255,6 +276,7 @@ customEvents
 | `NLU_IA` | `1` | `0` usa solo las reglas para entender los mensajes |
 | `NLU_TIMEOUT_MS` | `6000` | Tiempo máximo de la IA para entender un mensaje |
 | `AI_TIMEOUT_MS` | `9000` | Tiempo máximo de la IA para responder una consulta |
+| `AI_TEMPERATURE` | `0.2` | Creatividad de la IA al responder (0 a 1); baja para que no invente datos |
 | `RESPUESTA_MAX_MS` | `12000` | Tiempo máximo para responder un mensaje completo |
 | `TYPING_DELAY_MS` | `800` | Pausa «escribiendo…»; `0` en pruebas |
 | `UMBRAL_NLU` | `0.9` | Precisión mínima de `evaluar-nlu` |
@@ -265,6 +287,7 @@ customEvents
 |---|---|
 | La IA tarda y Twilio corta la respuesta | Tiempos límite sin reintentos; presupuesto total de 12 s; respaldo con reglas y preguntas frecuentes |
 | La IA entiende mal o inventa datos | Validación de los datos contra el mensaje, lista cerrada de intenciones y dispositivos, corpus y evaluación N3 |
+| La IA inventa datos de la empresa (dirección, teléfono, correo, web) | Datos oficiales en las instrucciones, regla «no inventar», temperatura 0,2 y filtro que descarta la respuesta si trae un dato que no está en sus fuentes (D1–D7) |
 | Mayor costo de IA | Los mensajes inequívocos (números, saludos, correos, «sí» al confirmar) no llaman a la IA; la clasificación es un JSON corto con `gpt-4o-mini` |
 | Un cliente ve datos de otro | Se mantiene la regla del PR #4 (solo casos propios, mismo mensaje para caso ajeno o inexistente); cubierto en N2 (S1) y en el guion N4 |
 | Clientes acostumbrados al menú | El menú numerado sigue funcionando igual (A5) |

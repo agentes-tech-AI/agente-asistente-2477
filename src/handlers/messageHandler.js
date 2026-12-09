@@ -7,7 +7,7 @@
 // con una persona») y el asistente lo atiende sin perder el paso en que estaba.
 const { query, execute, nextTicketNumber } = require('../data/database');
 const { getSession, updateSession, logMessage, getHistory } = require('../services/sessionManager');
-const { askAI, buscarFAQ, iaDisponible } = require('../services/aiService');
+const { askAI, buscarFAQ, iaDisponible, respuestaInstitucional } = require('../services/aiService');
 const nlu                  = require('../services/nlu');
 const { norm, contarPalabras } = require('../services/texto');
 const { checkLimit, typingDelay } = require('../services/rateLimiter');
@@ -466,6 +466,9 @@ async function responderTexto(phone, text, session) {
   const history = await historialPrevio(phone, text, 9);
   const ia = await askAI(text, history, { nombre: session.name, tiempoMaxMs: tiempoRestante(session) });
   if (ia) return ia;
+  // Sin IA (o con una respuesta descartada por datos inventados): ubicación y horario oficiales
+  const fija = respuestaInstitucional(text);
+  if (fija) return fija;
   const [faq] = await buscarFAQ(text);
   return faq ? faq.answer : null;
 }

@@ -62,7 +62,7 @@ async function crearCaso(numero, { num = null, phone = '', device = 'Disco de An
 // IA simulada: `clasificar(mensaje)` responde a la comprensión, `responder(mensaje)` a las consultas.
 // `llamadas.instrucciones` guarda lo que recibió la IA para responder (incluye los datos de casos).
 function iaSimulada({ clasificar = () => ({ intencion: 'otro' }), responder = () => 'RESPUESTA DE LA IA' } = {}) {
-  const llamadas = { clasificar: 0, responder: 0, tiempos: [], instrucciones: [] };
+  const llamadas = { clasificar: 0, responder: 0, tiempos: [], instrucciones: [], temperaturas: [] };
   ai.__setClientParaPruebas({ chat: { completions: { create: async (params, opciones = {}) => {
     const ultimo = params.messages[params.messages.length - 1].content;
     if (params.response_format) {
@@ -72,6 +72,7 @@ function iaSimulada({ clasificar = () => ({ intencion: 'otro' }), responder = ()
     llamadas.responder++;
     llamadas.tiempos.push(opciones.timeout);
     llamadas.instrucciones.push(params.messages[0].content);
+    llamadas.temperaturas.push(params.temperature);
     return { choices: [{ message: { content: await responder(ultimo) } }] };
   } } } });
   return llamadas;
@@ -527,5 +528,67 @@ describe('Preguntas sobre el caso', () => {
     const r = await chat(A)('¿cuál fue el problema de mi disco?');
     assert.match(r, /Estado de su caso/);
     assert.match(r, /Problema reportado/);
+  });
+});
+
+// ─────────────────────────────────────────────────────────────
+describe('Datos de la empresa: sin inventar', () => {
+  prueba('la IA recibe los datos oficiales, la regla de no inventar y una temperatura baja', async () => {
+    await registrar(A);
+    const llamadas = iaSimulada({ clasificar: () => ({ intencion: 'consulta' }), responder: () => 'Estamos en Santiago de Surco, Lima, Perú.' });
+    assert.equal(await chat(A)('¿dónde están ubicados?'), 'Estamos en Santiago de Surco, Lima, Perú.');
+    const instrucciones = llamadas.instrucciones[0];
+    assert.match(instrucciones, /Santiago de Surco, Lima, Perú/);
+    assert.match(instrucciones, /lunes a viernes de 9:00 a\.m\. a 7:00 p\.m\. y sábados de 9:00 a\.m\. a 2:00 p\.m\./);
+    assert.match(instrucciones, /emergencias las 24 horas, los 7 días de la semana, previa coordinación/);
+    assert.match(instrucciones, /NO INVENTAR/);
+    assert.ok(llamadas.temperaturas[0] <= 0.3, `temperatura ${llamadas.temperaturas[0]}`);
+  });
+
+  prueba('si la IA inventa una dirección, se descarta y se responde con la ubicación oficial', async () => {
+    await registrar(A);
+    iaSimulada({ clasificar: () => ({ intencion: 'consulta' }), responder: () => 'Nuestra dirección es: Av. José Larco 812, Of. 601, Miraflores, Lima, Perú.' });
+    const r = await chat(A)('cua es la direccion');
+    assert.match(r, /Santiago de Surco, Lima, Perú/);
+    assert.doesNotMatch(r, /Larco|Miraflores|601/);
+    // Lo que queda en el historial es la respuesta oficial, no la inventada
+    const guardado = await db.queryOne(`SELECT body FROM messages WHERE phone=$1 AND direction='out' ORDER BY id DESC LIMIT 1`, [A]);
+    assert.equal(guardado.body, r);
+  });
+
+  prueba('un dato inventado en una respuesta anterior no se repite', async () => {
+    await registrar(A);
+    await db.execute(`INSERT INTO messages (phone,direction,body) VALUES ($1,'in','como envio mi disco'),
+      ($1,'out','Puede enviarlo a nuestra oficina en Lima (Miraflores).')`, [A]);
+    const llamadas = iaSimulada({ clasificar: () => ({ intencion: 'consulta' }), responder: () => 'Como le indiqué, estamos en Miraflores.' });
+    const r = await chat(A)('¿y en qué distrito están?');
+    assert.equal(llamadas.responder, 1);
+    assert.doesNotMatch(r, /Miraflores/);
+    assert.match(r, /Santiago de Surco/);
+  });
+
+  prueba('si la IA inventa un teléfono en una consulta general, responde con las preguntas frecuentes', async () => {
+    await registrar(A);
+    iaSimulada({ clasificar: () => ({ intencion: 'consulta' }), responder: () => 'Sí, tenemos garantía. Llame al (01) 445-7788 para más detalles.' });
+    const r = await chat(A)('¿tienen garantía de recuperación?');
+    assert.doesNotMatch(r, /445/);
+    assert.match(r, /Solo se cobra si se logra recuperar/);
+  });
+
+  prueba('acepta el distrito que menciona el propio cliente', async () => {
+    await registrar(A);
+    const respuesta = 'Estamos en Santiago de Surco; desde Miraflores puede traer su equipo o enviarlo por courier.';
+    iaSimulada({ clasificar: () => ({ intencion: 'consulta' }), responder: () => respuesta });
+    assert.equal(await chat(A)('vivo en Miraflores, ¿me queda cerca?'), respuesta);
+  });
+
+  prueba('sin IA: ubicación, horario y emergencias con los datos oficiales', async () => {
+    await registrar(A);
+    const enviar = chat(A);
+    let r = await enviar('¿cuál es la dirección?');
+    assert.match(r, /Santiago de Surco, Lima, Perú/);
+    r = await enviar('¿atienden los domingos?');
+    assert.match(r, /sábados de 9:00 a\.m\. a 2:00 p\.m\./);
+    assert.match(r, /emergencias las 24 horas, los 7 días de la semana, previa coordinación/);
   });
 });

@@ -1,8 +1,9 @@
 // src/services/aiService.js — Azure AI Foundry (GPT-4o-mini)
 const { AzureOpenAI } = require('openai');
 const { query } = require('../data/database');
-const { trackException } = require('../config/azure');
+const { trackEvent, trackException } = require('../config/azure');
 const { norm } = require('./texto');
+const { datosNoRespaldados } = require('./verificador');
 
 let client = null;
 let clientePruebas = null;
@@ -27,26 +28,69 @@ function getClient() {
 // Solo para pruebas automatizadas: reemplaza el cliente de Azure por uno simulado (null lo quita)
 function __setClientParaPruebas(c) { clientePruebas = c || null; }
 
-const SYSTEM_PROMPT = `Eres el Asistente Virtual de Recupero 24/7 (recuperotusdatos.com), empresa peruana especializada en recuperación de información digital, con sede en Lima.
+// Datos oficiales de la empresa: son los únicos que el asistente puede dar (además de las preguntas
+// frecuentes y el catálogo que se administran desde el panel)
+const EMPRESA = {
+  ubicacion:   'Santiago de Surco, Lima, Perú',
+  horario:     'lunes a viernes de 9:00 a.m. a 7:00 p.m. y sábados de 9:00 a.m. a 2:00 p.m.',
+  emergencias: 'atendemos emergencias las 24 horas, los 7 días de la semana, previa coordinación con un especialista',
+  web:         'recuperotusdatos.com',
+  correo:      'contacto@recuperotusdatos.com',
+  whatsapp:    '+51 913 643 066',
+};
+
+const SYSTEM_PROMPT = `Eres el Asistente Virtual de Recupero 24/7 (recuperotusdatos.com), empresa peruana especializada en recuperación de información digital, ubicada en ${EMPRESA.ubicacion}.
 
 INSTRUCCIONES DE COMUNICACIÓN:
 - Utiliza siempre un lenguaje formal y profesional
 - Dirige al cliente de "usted"
 - Sé conciso: máximo 3 párrafos por respuesta
 - Usa máximo 2 emojis por mensaje
-- No inventes precios ni plazos — usa solo el catálogo oficial
 - Si no puedes responder, ofrece conectar al cliente con un especialista
 - Menciona recuperotusdatos.com cuando sea relevante
 - El cliente escribe con sus propias palabras: nunca le pidas que elija números de un menú
 - Si ofreces una acción, que sea una de estas: registrar una cotización, comunicarle con un especialista o consultar el estado de su caso. El cliente puede pedirlas aquí mismo (por ejemplo: «quiero cotizar», «quiero hablar con un especialista», «¿cómo va mi caso?»)
 
+REGLA ESTRICTA — NO INVENTAR:
+- Responde ÚNICAMENTE con la información de estas instrucciones (datos de la empresa, catálogo, preguntas frecuentes y datos de casos que se te den)
+- Nunca inventes ni supongas direcciones, calles, números de oficina, distritos, referencias, teléfonos, correos, páginas web, cuentas bancarias, nombres de personas, horarios, precios, plazos, promociones ni procedimientos que no figuren aquí
+- Si te piden un dato que no figura aquí, dilo con honestidad (por ejemplo: «no tengo ese dato a la mano») y ofrece comunicarle con un especialista: puede escribir *especialista*
+- Si un mensaje anterior de esta conversación contradice estos datos, valen estos datos: corrígelo con amabilidad
+
 INFORMACIÓN DE LA EMPRESA:
 - Nombre: Recupero 24/7
-- Web: recuperotusdatos.com
-- Sede: Lima, Perú
+- Web: ${EMPRESA.web}
+- Correo: ${EMPRESA.correo}
+- WhatsApp: ${EMPRESA.whatsapp}
+- Ubicación: ${EMPRESA.ubicacion}. No hay una dirección exacta (calle y número) que puedas dar: si el cliente la necesita para traer su equipo o enviarlo por courier, dile que un especialista se la confirma al coordinar la entrega
 - Servicios: recuperación de datos de discos duros, SSD, USB, RAID y celulares
 - Política: diagnóstico gratuito, cobro únicamente si se recuperan los datos
-- Horario de atención: Lunes a Viernes 9am–7pm | Sábados 9am–2pm`;
+- Horario de atención: ${EMPRESA.horario}
+- Emergencias: ${EMPRESA.emergencias}`;
+
+// Respuestas fijas sobre ubicación y horario: se usan cuando la IA no está disponible, no alcanza
+// el tiempo o su respuesta se descarta. Devuelve null si el mensaje no pregunta por eso.
+const RE_PREGUNTA_UBICACION = /\b(direccion|ubicad[oa]s?|ubicacion|donde (estan|quedan|queda|se encuentran|los encuentro|atienden|es la oficina|esta la oficina)|en que distrito|como llego|sede)\b/;
+const RE_PREGUNTA_HORARIO   = /\b(horarios?|a que hora|que dias (atienden|trabajan|abren|estan)|abren|cierran|sabados?|domingos?|feriados?|fines? de semana|24 ?(7|horas)|emergencias?)\b/;
+
+function respuestaInstitucional(mensaje) {
+  const n = norm(mensaje);
+  const partes = [];
+  if (RE_PREGUNTA_UBICACION.test(n)) {
+    partes.push(`📍 Estamos en *${EMPRESA.ubicacion}*. La dirección exacta se la confirma un especialista al coordinar la entrega de su equipo, en persona o por courier.`);
+  }
+  if (RE_PREGUNTA_HORARIO.test(n)) {
+    partes.push(`🕘 Nuestro horario de atención es de ${EMPRESA.horario}. Para emergencias ${EMPRESA.emergencias}.`);
+  }
+  if (!partes.length) return null;
+  return `${partes.join('\n\n')}\n\nSi desea coordinar, escriba *especialista* y le comunico.`;
+}
+
+// Temperatura baja: respuestas fieles a los datos, sin "creatividad" (AI_TEMPERATURE entre 0 y 1)
+function temperatura() {
+  const t = parseFloat(process.env.AI_TEMPERATURE);
+  return Number.isFinite(t) && t >= 0 && t <= 1 ? t : 0.2;
+}
 
 // Lista de precios de respaldo si la BD no responde
 const PRECIOS_FALLBACK = `PRECIOS BASE:
@@ -110,10 +154,22 @@ async function askAI(userMessage, history = [], { nombre, tiempoMaxMs = Infinity
       model:       process.env.AZURE_FOUNDRY_DEPLOYMENT || 'gpt-4o-mini',
       messages,
       max_tokens:  400,
-      temperature: 0.6,
+      temperature: temperatura(),
     }, { timeout, maxRetries: 0 });
 
-    return res?.choices?.[0]?.message?.content?.trim() || null;
+    const respuesta = res?.choices?.[0]?.message?.content?.trim();
+    if (!respuesta) return null;
+
+    // Si la respuesta trae una dirección, distrito, teléfono, correo o web que no está en sus fuentes,
+    // se descarta: quien llama responde con los datos oficiales o las preguntas frecuentes
+    const fuentes = [system, userMessage, ...history.filter(h => h.direction === 'in').map(h => h.body)];
+    const inventados = datosNoRespaldados(respuesta, fuentes);
+    if (inventados.length) {
+      trackEvent('RespuestaIADescartada', { motivo: inventados.join(' | ').slice(0, 200) });
+      console.warn('[AI] Respuesta descartada por datos no respaldados:', inventados.join(', '));
+      return null;
+    }
+    return respuesta;
   } catch (err) {
     trackException(err, { service: 'azure-foundry' });
     console.error('[AI] Error Foundry:', err.message);
@@ -141,4 +197,4 @@ async function buscarFAQ(message) {
   } catch (_) { return []; }
 }
 
-module.exports = { askAI, buscarFAQ, iaDisponible, getClient, __setClientParaPruebas };
+module.exports = { askAI, buscarFAQ, iaDisponible, respuestaInstitucional, EMPRESA, getClient, __setClientParaPruebas };
