@@ -1,10 +1,11 @@
 // src/handlers/messageHandler.js — Asistente Recupero 24/7 v6
-const { query, execute, queryOne, nextTicketNumber } = require('../data/database');
+const { query, execute, nextTicketNumber } = require('../data/database');
 const { getSession, updateSession, logMessage, getHistory } = require('../services/sessionManager');
 const { askAI }          = require('../services/aiService');
 const { checkLimit, typingDelay } = require('../services/rateLimiter');
 const { trackEvent }     = require('../config/azure');
 const { labelEstadoCaso, labelEstadoPago } = require('../services/estados');
+const { destinoWhatsApp } = require('../services/notifier');
 
 const SITE_URL = 'https://recuperotusdatos.com';
 
@@ -417,26 +418,48 @@ async function handleMenu(phone, text, session) {
 }
 
 // ── Consulta de caso ────────────────────────────────────────
+// "caso-12", "CASO 0012" → "CASO-0012"; "rtd-7" → "RTD-0007". null si no tiene ese formato.
+function normalizarNumeroCaso(text) {
+  const m = /^(CASO|RTD)\s*-?\s*(\d+)$/.exec(String(text || '').toUpperCase().trim());
+  return m ? `${m[1]}-${m[2].replace(/^0+(?=\d)/, '').padStart(4, '0')}` : null;
+}
+
+// Un caso pertenece a quien escribe si su WhatsApp es el del ticket del caso (el
+// remitente real que abrió la conversación) o el teléfono registrado en el caso.
+// El celular que el cliente escribe en el chat no cuenta: no está verificado.
+function esCasoDelRemitente(caso, remitente) {
+  return !!remitente && [caso.ticket_phone, caso.phone].some(p => destinoWhatsApp(p) === remitente);
+}
+
 async function handleQueryCasoInput(phone, text, session) {
   const name      = session.name || 'cliente';
-  const casoNum   = text.toUpperCase().replace(/\s+/g, '');
+  const numero    = normalizarNumeroCaso(text);
   // Si aún no completó el registro, al terminar vuelve a la bienvenida en lugar del menú
   const nextState = (session.name && session.email) ? 'menu' : 'welcome';
 
-  // Acepta número de caso (CASO-XXXX) o de ticket (RTD-XXXX); toma el caso más reciente
-  const caso = await queryOne(
-    `SELECT * FROM casos
-     WHERE UPPER(caso_number) = $1 OR UPPER(ticket_number) = $1 OR caso_number ILIKE $2
-     ORDER BY created_at DESC LIMIT 1`,
-    [casoNum, `%${casoNum}%`]
-  );
+  // Acepta número de caso (CASO-XXXX) o de ticket (RTD-XXXX), solo con coincidencia exacta,
+  // y toma el caso más reciente de los que pertenecen a quien consulta
+  const candidatos = numero ? await query(
+    `SELECT c.*, t.phone AS ticket_phone
+       FROM casos c LEFT JOIN tickets t ON t.ticket_number = c.ticket_number
+      WHERE UPPER(c.caso_number) = $1 OR UPPER(c.ticket_number) = $1
+      ORDER BY c.created_at DESC LIMIT 20`,
+    [numero]
+  ) : [];
+  const caso = candidatos.find(c => esCasoDelRemitente(c, destinoWhatsApp(phone)));
 
   await typingDelay(300);
 
   if (!caso) {
+    if (candidatos.length) {
+      console.warn(`[CASO] ${phone} consultó ${numero}, que no le pertenece`);
+      trackEvent('ConsultaCasoAjena', { phone, numero });
+    }
+    // Mismo mensaje si no existe o si es de otro cliente: no se revela que el número existe
     return enviar(phone,
-      `Estimado/a *${name}*, no se encontró ningún caso asociado a *${casoNum}*.\n\n` +
-      `Verifique el número e inténtelo nuevamente.\nEscriba *menú* para volver.`,
+      `Estimado/a *${name}*, no encontramos un caso *${numero || text.trim()}* asociado a este número de WhatsApp.\n\n` +
+      `Verifique el número (formato CASO-XXXX o RTD-XXXX). Si su caso se registró con otro número, ` +
+      `consúltelo desde ese WhatsApp o escriba *menú* y elija la opción 5 para hablar con un especialista.`,
       nextState
     );
   }
