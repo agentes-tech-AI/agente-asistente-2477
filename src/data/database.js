@@ -199,6 +199,7 @@ async function initSchema() {
     {n:'espera_repuestos',l:'En espera de repuestos', o:3},
     {n:'espera_usuario', l:'En espera de respuesta',  o:4},
     {n:'listo_recoger',  l:'Listo para recoger',      o:5},
+    {n:'entregado',      l:'Entregado',               o:6},   // cierre del proceso
   ];
   for (const e of estadosSeed) {
     await execute("INSERT INTO estados_caso (nombre,label,orden) VALUES ($1,$2,$3) ON CONFLICT (nombre) DO UPDATE SET label=$2,orden=$3", [e.n,e.l,e.o]).catch(()=>{});
@@ -208,6 +209,8 @@ async function initSchema() {
   await execute("ALTER TABLE casos ADD COLUMN IF NOT EXISTS evidencia_pago TEXT DEFAULT NULL").catch(()=>{});
   await execute("ALTER TABLE casos ADD COLUMN IF NOT EXISTS evidencia_nombre TEXT DEFAULT NULL").catch(()=>{});
   await execute("ALTER TABLE casos ADD COLUMN IF NOT EXISTS evidencia_tipo TEXT DEFAULT NULL").catch(()=>{});
+  // Fecha en que el equipo se entregó al cliente (etapa «Entregado»)
+  await execute("ALTER TABLE casos ADD COLUMN IF NOT EXISTS entregado_at TIMESTAMPTZ DEFAULT NULL").catch(()=>{});
   // Seed técnicos iniciales
   await execute("INSERT INTO tecnicos (nombre) VALUES ('Sin asignar') ON CONFLICT DO NOTHING").catch(()=>{});
 

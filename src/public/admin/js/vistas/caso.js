@@ -1,22 +1,27 @@
 // Ficha del caso: etapas, datos, solicitud de origen, pago, historial y conversación de WhatsApp.
-import { obtener, crear, borrar } from '../api.js';
+import { obtener, crear, borrar, actualizar } from '../api.js';
 import { html, pintar, fmtFecha, fmtFechaHora, fmtHora, fmtDia, hace, chipDias, leerResumen, chipUrgencia, telefonoVisible,
   textoWhatsApp, icono, iniciales, confirmar, aviso, avisoNotificacion, avisarCambio } from '../ui.js';
-import { cargarCatalogos, etapas, nombreEtapa, chipEtapa, chipPago, chipSolicitud, PASO_CONVERSACION } from '../catalogos.js';
-import { abrirFormularioCaso, abrirCambioEtapa, abrirPago, verEvidencia } from '../formularios.js';
+import { cargarCatalogos, etapas, nombreEtapa, nombrePago, chipEtapa, chipPago, chipSolicitud, PASO_CONVERSACION,
+  ENTREGADO, hayEtapaEntregado, casoActivo } from '../catalogos.js';
+import { abrirFormularioCaso, abrirCambioEtapa, abrirPago, verEvidencia, cuerpoCaso } from '../formularios.js';
 
 // Avisos automáticos que el sistema envió al cliente (se reconocen por su encabezado)
-const esAviso = m => m.direction === 'out' && /Caso registrado|Avance de su caso/i.test(m.body || '');
+const esAviso = m => m.direction === 'out' && /Caso registrado|Avance de su caso|Equipo entregado/i.test(m.body || '');
 const estadoDelAviso = body => ((/ha pasado a:\s*\*([^*]+)\*/.exec(body || '') || /Estado:\s*\*([^*]+)\*/.exec(body || '') || [])[1] || '').trim();
 
 function pasos(caso) {
   const lista = etapas();
   const i = lista.findIndex(e => e.nombre === caso.status);
   if (i < 0) return html`<p class="tarjeta-cuerpo" style="margin:0">Etapa actual: ${chipEtapa(caso.status)}</p>`;
+  // «Entregado» cierra el proceso: se muestra como completada, con su fecha
+  const final = caso.status === ENTREGADO;
   return html`<ol class="etapas" aria-label="Etapas del caso">${lista.map((e, k) => {
-    const clase = k < i ? 'hecho' : k === i ? 'actual' : '';
-    return html`<li class="${clase}" ${k === i ? html`aria-current="step"` : ''}><span class="paso">${k < i ? '✓' : k + 1}</span>
-      <div><b>${e.label}</b><small>${k < i ? 'Completada' : k === i ? 'Etapa actual' : 'Pendiente'}</small></div></li>`;
+    const hecho = k < i || (final && k === i);
+    const clase = hecho ? 'hecho' : k === i ? 'actual' : '';
+    const nota = k < i ? 'Completada' : k === i ? (final ? `Proceso terminado${caso.entregado_at ? ' · ' + fmtFecha(caso.entregado_at) : ''}` : 'Etapa actual') : 'Pendiente';
+    return html`<li class="${clase}" ${k === i ? html`aria-current="step"` : ''}><span class="paso">${hecho ? '✓' : k + 1}</span>
+      <div><b>${e.label}</b><small>${nota}</small></div></li>`;
   })}</ol>`;
 }
 
@@ -34,7 +39,10 @@ function historial(d) {
   mensajes.filter(m => m.direction === 'in' && new Date(m.created_at).getTime() >= desde).slice(-15).forEach(m => {
     eventos.push({ fecha: m.created_at, quien: iniciales(caso.name), color: 'azul', texto: html`El cliente escribió por WhatsApp`, cita: m.body });
   });
-  if (caso.updated_at && new Date(caso.updated_at).getTime() - desde > 60000) {
+  if (caso.entregado_at) {
+    eventos.push({ fecha: caso.entregado_at, quien: 'RC', color: 'verde', texto: html`<b>Equipo entregado al cliente</b>: proceso terminado` });
+  }
+  if (caso.updated_at && new Date(caso.updated_at).getTime() - desde > 60000 && caso.updated_at !== caso.entregado_at) {
     eventos.push({ fecha: caso.updated_at, quien: 'RC', color: 'gris', texto: html`Última modificación del caso (etapa actual: ${nombreEtapa(caso.status)})` });
   }
   eventos.sort((a, b) => new Date(b.fecha) - new Date(a.fecha));
@@ -72,18 +80,21 @@ export async function mostrar(el, { m, vigente }) {
   const r = leerResumen(ticket && ticket.summary);
   const sinTecnico = !caso.technician || caso.technician === 'Sin asignar';
   const recargar = () => { avisarCambio(); mostrar(el, { m, vigente }); };
+  // Listo para recoger → la acción principal es registrar la entrega
+  const porEntregar = caso.status === 'listo_recoger' && hayEtapaEntregado();
 
   pintar(el, html`
     <nav class="ruta" aria-label="Ruta"><a href="#/casos">Casos</a> / ${caso.caso_number}</nav>
     <div class="encabezado">
       <div style="min-width:0">
-        <div class="acciones"><h1>${caso.device || 'Equipo sin detalle'}</h1>${chipEtapa(caso.status)}${chipPago(caso.pago)}${chipDias(caso.dias_abierto)}</div>
-        <p>${caso.caso_number}${caso.ticket_number ? ` · Solicitud ${caso.ticket_number}` : ''} · ${caso.name || 'Cliente sin nombre'} · Recibido el ${fmtFecha(caso.created_at)}</p>
+        <div class="acciones"><h1>${caso.device || 'Equipo sin detalle'}</h1>${chipEtapa(caso.status)}${chipPago(caso.pago)}${casoActivo(caso) ? chipDias(caso.dias_abierto) : ''}</div>
+        <p>${caso.caso_number}${caso.ticket_number ? ` · Solicitud ${caso.ticket_number}` : ''} · ${caso.name || 'Cliente sin nombre'} · Recibido el ${fmtFecha(caso.created_at)}${caso.entregado_at ? ` · Entregado el ${fmtFecha(caso.entregado_at)}` : ''}</p>
       </div>
       <div class="acciones">
         <button type="button" class="btn" data-accion="notificar">${icono('whatsapp')}Avisar por WhatsApp</button>
         <button type="button" class="btn" data-accion="pago">${icono('pago')}Registrar pago</button>
-        <button type="button" class="btn btn-p" data-accion="etapa">${icono('etapa')}Cambiar etapa</button>
+        <button type="button" class="btn ${porEntregar ? '' : 'btn-p'}" data-accion="etapa">${icono('etapa')}Cambiar etapa</button>
+        ${porEntregar ? html`<button type="button" class="btn btn-p" data-accion="entregar">${icono('check')}Marcar como entregado</button>` : ''}
       </div>
     </div>
     <section class="tarjeta" aria-label="Etapas">${pasos(caso)}</section>
@@ -95,7 +106,9 @@ export async function mostrar(el, { m, vigente }) {
             <dt>Técnico</dt><dd>${sinTecnico ? html`<span class="chip ambar">Sin asignar</span>` : caso.technician}</dd>
             <dt>Síntoma</dt><dd>${caso.resumen || caso.symptom || '—'}</dd>
             <dt>Diagnóstico y seguimiento</dt><dd style="white-space:pre-wrap">${caso.description || '—'}</dd>
-            <dt>Abierto</dt><dd>${caso.dias_abierto} días · actualizado ${hace(caso.updated_at)}</dd>
+            ${caso.entregado_at
+              ? html`<dt>Entrega</dt><dd>${fmtFechaHora(caso.entregado_at)} · ${caso.dias_abierto} días después de recibirlo</dd>`
+              : html`<dt>Abierto</dt><dd>${caso.dias_abierto} días · actualizado ${hace(caso.updated_at)}</dd>`}
           </dl></div>
         </section>
         ${ticket ? html`<section class="tarjeta" aria-labelledby="t-sol">
@@ -170,6 +183,21 @@ export async function mostrar(el, { m, vigente }) {
     etapa: () => abrirCambioEtapa(caso, recargar),
     pago: () => abrirPago(caso, recargar),
     'ver-ev': () => verEvidencia(caso.caso_number),
+    entregar: async () => {
+      // Misma regla que cualquier avance: sin pago registrado como «Pagado» no se puede entregar
+      if (caso.pago !== 'pagado') {
+        const ok = await confirmar({ titulo: 'Falta registrar el pago', mensaje: `Para marcar el equipo como entregado, el pago debe estar registrado como «Pagado». Ahora está como «${nombrePago(caso.pago)}».`, accion: 'Registrar pago' });
+        if (ok) abrirPago(caso, recargar);
+        return;
+      }
+      const ok = await confirmar({ titulo: `Entregar ${caso.caso_number}`, mensaje: `Se registrará que ${caso.name || 'el cliente'} recogió su ${caso.device || 'equipo'} y el proceso quedará terminado. El cliente recibirá la constancia de entrega por WhatsApp.`, accion: 'Confirmar entrega' });
+      if (!ok) return;
+      try {
+        const r = await actualizar('/casos/' + encodeURIComponent(caso.caso_number), cuerpoCaso(caso, { status: ENTREGADO }));
+        avisoNotificacion('Entrega registrada', r.notificacion);
+        recargar();
+      } catch (e) { aviso(e.message, 'error'); }
+    },
     notificar: async () => {
       const ok = await confirmar({ titulo: 'Avisar al cliente', mensaje: `Se enviará a ${caso.name || 'el cliente'} por WhatsApp la etapa actual del caso: «${nombreEtapa(caso.status)}».`, accion: 'Enviar aviso' });
       if (!ok) return;

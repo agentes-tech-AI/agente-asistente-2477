@@ -820,6 +820,8 @@ function esCasoDelRemitente(caso, remitente) {
   return !!remitente && [caso.ticket_phone, caso.phone].some(p => destinoWhatsApp(p) === remitente);
 }
 
+const fechaLarga = d => (d ? new Date(d).toLocaleDateString('es-PE', { timeZone: 'America/Lima', day: 'numeric', month: 'long', year: 'numeric' }) : '—');
+
 // Problema que contó el cliente: el del caso o, si no se registró, el de su solicitud (ticket)
 const problemaDelCaso = caso =>
   caso.symptom || (/Problema:\s*([^|]+)/.exec(caso.ticket_summary || '') || [])[1]?.trim() || null;
@@ -837,6 +839,7 @@ async function textoDetalleCaso(caso) {
     (caso.resumen ? `🩺 Diagnóstico: ${caso.resumen}\n` : '') +
     `🔧 Técnico: ${caso.technician || 'Sin asignar'}\n` +
     `📊 Estado: *${estado || '—'}*\n` +
+    (caso.entregado_at ? `📦 Entregado el ${fechaLarga(caso.entregado_at)}\n` : '') +
     (pago ? `💳 Pago: ${pago}\n` : '') +
     (caso.description ? `📝 Detalle: ${caso.description}\n` : '') +
     `\n_Para más información: ${SITE_URL}_\n_Escriba *menú* para volver._`;
@@ -903,7 +906,7 @@ function esPreguntaConcreta(text) {
 
 // Datos de los casos en texto para la IA (solo casos ya verificados como del cliente)
 async function textoDatosCasos(casos) {
-  const fecha = d => (d ? new Date(d).toLocaleDateString('es-PE', { timeZone: 'America/Lima', day: 'numeric', month: 'long', year: 'numeric' }) : '—');
+  const fecha = fechaLarga;
   const bloques = [];
   for (const c of casos) {
     bloques.push([
@@ -913,6 +916,7 @@ async function textoDatosCasos(casos) {
       `Diagnóstico del técnico: ${c.resumen || 'aún no registrado'}`,
       `Observaciones del técnico: ${c.description || 'ninguna'}`,
       `Estado: ${(await labelEstadoCaso(c.status)) || c.status || '—'}`,
+      ...(c.entregado_at ? [`Equipo entregado al cliente el ${fecha(c.entregado_at)} (proceso terminado)`] : []),
       `Pago: ${(await labelEstadoPago(c.pago)) || 'sin registrar'}`,
       `Técnico asignado: ${c.technician || 'Sin asignar'}`,
       `Registrado el ${fecha(c.created_at)}; última actualización el ${fecha(c.updated_at)}`,

@@ -1,7 +1,7 @@
 // Inicio: lo que requiere atención hoy, indicadores útiles y solicitudes nuevas.
 import { obtener } from '../api.js';
 import { html, pintar, hace, leerResumen, chipUrgencia, telefonoVisible, icono, avisarCambio } from '../ui.js';
-import { cargarCatalogos, etapas, nombreEtapa } from '../catalogos.js';
+import { cargarCatalogos, etapas, nombreEtapa, ENTREGADO } from '../catalogos.js';
 import { abrirFormularioCaso, abrirSolicitud, baseCasoDesdeSolicitud } from '../formularios.js';
 
 function saludo() {
@@ -30,11 +30,12 @@ export async function mostrar(el, { vigente }) {
       return { color: '#E3A008', titulo: html`Solicitud ${t.ticket_number} de ${t.name || 'cliente sin nombre'} sin atender`, detalle: `${r.dispositivo || 'Equipo sin detalle'}${r.urgencia ? ' · ' + r.urgencia : ''} · ${hace(t.created_at)}`, accion: html`<button type="button" class="btn btn-chico" data-crear-caso="${t.ticket_number}">Crear caso</button>`, ticket: t };
     }),
     ...(a.casos_sin_tecnico || []).map(c => ({ color: '#E3A008', titulo: html`<a href="#/casos/${encodeURIComponent(c.caso_number)}">${c.caso_number}</a> no tiene técnico asignado`, detalle: `${c.device || 'Equipo'} · ${c.name || 'Cliente'}`, accion: html`<a class="btn btn-chico" href="#/casos/${encodeURIComponent(c.caso_number)}">Asignar</a>` })),
-    ...(a.casos_listos || []).filter(c => (c.dias_listo || 0) >= 2).map(c => ({ color: '#1E4FB0', titulo: html`<a href="#/casos/${encodeURIComponent(c.caso_number)}">${c.caso_number}</a> está listo para recoger hace ${c.dias_listo} días`, detalle: `${c.name || 'Cliente'} · ${c.device || 'Equipo'}`, accion: html`<a class="btn btn-chico" href="#/casos/${encodeURIComponent(c.caso_number)}">Ver</a>` })),
+    ...(a.casos_listos || []).filter(c => (c.dias_listo || 0) >= 2).map(c => ({ color: '#1E4FB0', titulo: html`<a href="#/casos/${encodeURIComponent(c.caso_number)}">${c.caso_number}</a> está listo para recoger hace ${c.dias_listo} días`, detalle: `${c.name || 'Cliente'} · ${c.device || 'Equipo'} · márquelo como entregado cuando lo recoja`, accion: html`<a class="btn btn-chico" href="#/casos/${encodeURIComponent(c.caso_number)}">Abrir</a>` })),
   ];
 
   const conteo = Object.fromEntries((s.por_etapa || []).map(x => [x.status, x.n]));
-  const lista = etapas();
+  // El gráfico muestra el trabajo en curso: los entregados se cuentan en su indicador
+  const lista = etapas().filter(e => e.nombre !== ENTREGADO);
   const otras = (s.por_etapa || []).filter(x => !lista.some(e => e.nombre === x.status));
   const filas = [...lista.map(e => ({ clave: e.nombre, n: conteo[e.nombre] || 0 })), ...otras.map(x => ({ clave: x.status, n: x.n }))];
   const maximo = Math.max(1, ...filas.map(f => f.n));
@@ -47,6 +48,7 @@ export async function mostrar(el, { vigente }) {
       ${indicador({ titulo: `Más de ${plazo} días abiertos`, valor: i.casos_fuera_de_plazo || 0, detalle: 'Casos activos fuera de plazo', ir: '#/casos?vista=fuera_de_plazo', alerta: i.casos_fuera_de_plazo > 0 })}
       ${indicador({ titulo: 'Solicitudes sin atender', valor: i.solicitudes_sin_atender || 0, detalle: 'Abiertas y sin caso', ir: '#/solicitudes?vista=sin_atender', alerta: i.solicitudes_sin_atender > 0 })}
       ${indicador({ titulo: 'Pago pendiente', valor: i.casos_pago_pendiente || 0, detalle: 'Casos activos sin pago registrado', ir: '#/casos?vista=pago_pendiente' })}
+      ${indicador({ titulo: 'Entregados', valor: i.casos_entregados_30d || 0, detalle: 'Equipos entregados en los últimos 30 días', ir: '#/casos?vista=entregados' })}
       ${indicador({ titulo: 'Solicitud → caso', valor: conversion === null ? '—' : conversion + ' %', detalle: `Últimos 30 días · ${i.solicitudes_con_caso_30d || 0} de ${i.solicitudes_30d || 0}`, ir: '#/solicitudes' })}
     </section>
     <div class="rejilla">

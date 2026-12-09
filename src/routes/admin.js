@@ -2,19 +2,21 @@
 const express = require('express');
 const router  = express.Router();
 const { query, execute, queryOne, nextCasoNumber } = require('../data/database');
-const { estadoInicial, validarAvanceEstado } = require('../services/estados');
+const { estadoInicial, validarAvanceEstado, ESTADO_ENTREGADO } = require('../services/estados');
 const { notificarCaso, destinoWhatsApp } = require('../services/notifier');
 
 // Un caso abierto hace más de estos días se considera fuera de plazo (mismo umbral que la insignia roja del panel)
 const DIAS_FUERA_DE_PLAZO = parseInt(process.env.PLAZO_CASO_DIAS || '7', 10) || 7;
 
 // Caso "activo": todavía en trabajo (ni listo para recoger ni cancelado)
-const CASO_ACTIVO = "c.status NOT IN ('cancelado','listo_recoger','por_cancelar') AND COALESCE(c.pago,'') <> 'cancelado'";
+// Activo = en el laboratorio: ni listo para recoger, ni entregado, ni cancelado
+const CASO_ACTIVO = "c.status NOT IN ('cancelado','listo_recoger','por_cancelar','entregado') AND COALESCE(c.pago,'') <> 'cancelado'";
 const SIN_TECNICO = "COALESCE(NULLIF(c.technician,''),'Sin asignar') = 'Sin asignar'";
 
 // Columnas de un caso para listas y ficha (nunca la evidencia en base64)
 const COLS_CASO = `c.caso_number,c.ticket_number,c.phone,c.name,c.technician,c.status,c.description,c.device,c.resumen,c.symptom,c.pago,
-  c.created_at,c.updated_at,c.evidencia_nombre,c.evidencia_tipo,EXTRACT(DAY FROM NOW() - c.created_at)::int AS dias_abierto`;
+  c.created_at,c.updated_at,c.entregado_at,c.evidencia_nombre,c.evidencia_tipo,
+  EXTRACT(DAY FROM COALESCE(c.entregado_at, NOW()) - c.created_at)::int AS dias_abierto`;
 
 // Paginación: ?limit=&offset= (con tope); sin limit se conserva el máximo histórico de cada lista
 function paginacion(req, porDefecto, maximo) {
@@ -65,7 +67,7 @@ router.get('/stats', wrap(async (req, res) => {
   const [msgs]   = await query('SELECT COUNT(*)::int AS n FROM messages');
   const [today]  = await query("SELECT COUNT(*)::int AS n FROM messages WHERE created_at > NOW() - INTERVAL '24h' AND direction='in'");
   const [tkts]   = await query("SELECT COUNT(*)::int AS n FROM tickets WHERE status='abierto'");
-  const [casosP] = await query("SELECT COUNT(*)::int AS n FROM casos WHERE status NOT IN ('cancelado','listo_recoger','por_cancelar') AND COALESCE(pago,'') <> 'cancelado'");
+  const [casosP] = await query(`SELECT COUNT(*)::int AS n FROM casos c WHERE ${CASO_ACTIVO}`);
   const [svcs]   = await query('SELECT COUNT(*)::int AS n FROM services WHERE available=true');
   const [faqs]   = await query('SELECT COUNT(*)::int AS n FROM faq');
   const leads    = await query(`SELECT c.phone,c.contact_phone,c.context,c.name,c.updated_at,c.ticket_number,
@@ -80,11 +82,12 @@ router.get('/stats', wrap(async (req, res) => {
   const [listos]    = await query(`SELECT COUNT(*)::int AS n FROM casos c WHERE c.status='listo_recoger' AND COALESCE(c.pago,'') <> 'cancelado'`);
   const [sinAtender] = await query(`SELECT COUNT(*)::int AS n FROM tickets t WHERE t.status='abierto'
     AND NOT EXISTS (SELECT 1 FROM casos k WHERE k.ticket_number=t.ticket_number)`);
+  const [entregados] = await query("SELECT COUNT(*)::int AS n FROM casos c WHERE c.status='entregado' AND c.entregado_at > NOW() - INTERVAL '30 days'");
   const [conversion] = await query(`SELECT COUNT(*)::int AS total,
       COUNT(*) FILTER (WHERE EXISTS (SELECT 1 FROM casos k WHERE k.ticket_number=t.ticket_number))::int AS con_caso
     FROM tickets t WHERE t.created_at > NOW() - INTERVAL '30 days'`);
   const porEtapa = await query(`SELECT c.status, COUNT(*)::int AS n FROM casos c
-    WHERE c.status <> 'cancelado' AND COALESCE(c.pago,'') <> 'cancelado' GROUP BY c.status`);
+    WHERE c.status NOT IN ('cancelado','entregado') AND COALESCE(c.pago,'') <> 'cancelado' GROUP BY c.status`);
 
   // Lo que requiere atención hoy (máx. 10 por tipo)
   const casosAtrasados = await query(`SELECT ${COLS_CASO} FROM casos c WHERE ${CASO_ACTIVO}
@@ -104,7 +107,7 @@ router.get('/stats', wrap(async (req, res) => {
     indicadores: {
       casos_activos: activos?.n||0, casos_fuera_de_plazo: atrasados?.n||0, casos_sin_tecnico: sinTec?.n||0,
       casos_pago_pendiente: pagoPend?.n||0, casos_listos: listos?.n||0, solicitudes_sin_atender: sinAtender?.n||0,
-      solicitudes_30d: conversion?.total||0, solicitudes_con_caso_30d: conversion?.con_caso||0,
+      casos_entregados_30d: entregados?.n||0, solicitudes_30d: conversion?.total||0, solicitudes_con_caso_30d: conversion?.con_caso||0,
     },
     por_etapa: porEtapa,
     atencion: { casos_fuera_de_plazo: casosAtrasados, casos_sin_tecnico: casosSinTecnico, casos_listos: casosListos, solicitudes_sin_atender: solicitudesSinAtender },
@@ -128,7 +131,7 @@ router.get('/buscar', wrap(async (req, res) => {
 }));
 
 // ── CASOS con DÍAS ────────────────────────────────────────
-// Filtros: ?q= &estado= &tecnico= &pago= (o "sin") &vista=activos|fuera_de_plazo|sin_tecnico|pago_pendiente|listos
+// Filtros: ?q= &estado= &tecnico= &pago= (o "sin") &vista=activos|fuera_de_plazo|sin_tecnico|pago_pendiente|listos|entregados
 //          &desde=AAAA-MM-DD &hasta=AAAA-MM-DD &limit= &offset=   · Total en la cabecera X-Total-Count
 router.get('/casos', wrap(async (req, res) => {
   const { q, estado, tecnico, pago, vista, desde, hasta } = req.query;
@@ -143,13 +146,15 @@ router.get('/casos', wrap(async (req, res) => {
   if (vista === 'sin_tecnico')    cond.push([CASO_ACTIVO], [SIN_TECNICO]);
   if (vista === 'pago_pendiente') cond.push([CASO_ACTIVO], ["COALESCE(c.pago,'') <> 'pagado'"]);
   if (vista === 'listos')         cond.push(["c.status = 'listo_recoger' AND COALESCE(c.pago,'') <> 'cancelado'"]);
+  if (vista === 'entregados')     cond.push(["c.status = 'entregado'"]);
   if (/^\d{4}-\d{2}-\d{2}$/.test(desde || '')) cond.push(['c.created_at >= ?::date', desde]);
   if (/^\d{4}-\d{2}-\d{2}$/.test(hasta || '')) cond.push(["c.created_at < ?::date + INTERVAL '1 day'", hasta]);
 
   const { where, params } = construirWhere(cond);
   const { limit, offset } = paginacion(req, 500, 500);
   const [total] = await query(`SELECT COUNT(*)::int AS n FROM casos c ${where}`, params);
-  const rows = await query(`SELECT ${COLS_CASO} FROM casos c ${where} ORDER BY c.created_at DESC
+  const orden = vista === 'entregados' ? 'c.entregado_at DESC NULLS LAST, c.created_at DESC' : 'c.created_at DESC';
+  const rows = await query(`SELECT ${COLS_CASO} FROM casos c ${where} ORDER BY ${orden}
     LIMIT $${params.length + 1} OFFSET $${params.length + 2}`, [...params, limit, offset]);
   res.set('X-Total-Count', String(total?.n || 0));
   res.json(rows);
@@ -178,6 +183,19 @@ router.get('/casos/:num', wrap(async (req, res) => {
   res.json({ caso, ticket, conversacion, telefono_chat: telefonoChat, mensajes, otros_casos });
 }));
 
+// Una solicitud queda «cerrada» cuando todos sus casos se entregaron (o se cancelaron);
+// si un caso vuelve atrás desde «Entregado», la solicitud vuelve a «en proceso».
+async function sincronizarSolicitud(ticketNumber) {
+  const [r] = await query(`SELECT COUNT(*) FILTER (WHERE status=$2)::int AS entregados,
+      COUNT(*) FILTER (WHERE status NOT IN ($2,'cancelado') AND COALESCE(pago,'') <> 'cancelado')::int AS pendientes
+    FROM casos WHERE ticket_number=$1`, [ticketNumber, ESTADO_ENTREGADO]);
+  if (r?.entregados > 0 && r.pendientes === 0) {
+    await execute("UPDATE tickets SET status='cerrado',updated_at=NOW() WHERE ticket_number=$1 AND status<>'cerrado'", [ticketNumber]);
+  } else if (r?.pendientes > 0) {
+    await execute("UPDATE tickets SET status='en_proceso',updated_at=NOW() WHERE ticket_number=$1 AND status='cerrado'", [ticketNumber]);
+  }
+}
+
 // Un caso nace en el estado inicial; solo puede crearse en un estado más avanzado si ya está pagado.
 // Una solicitud (ticket) normalmente tiene un solo caso: si ya tiene uno se responde 409, salvo confirmar_duplicado.
 router.post('/casos', wrap(async (req, res) => {
@@ -196,11 +214,13 @@ router.post('/casos', wrap(async (req, res) => {
 
   const caso_number = await nextCasoNumber();
   await execute(
-    `INSERT INTO casos (caso_number,ticket_number,phone,name,technician,status,description,device,resumen,pago)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
-    [caso_number,ticket_number||null,phone||'',name||'',technician||'Sin asignar',estado,description||'',device||'',resumen||'',pago||null]
+    `INSERT INTO casos (caso_number,ticket_number,phone,name,technician,status,description,device,resumen,pago,entregado_at)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
+    [caso_number,ticket_number||null,phone||'',name||'',technician||'Sin asignar',estado,description||'',device||'',resumen||'',pago||null,
+     estado === ESTADO_ENTREGADO ? new Date() : null]
   );
   if (ticket_number) await execute("UPDATE tickets SET status='en_proceso',updated_at=NOW() WHERE ticket_number=$1",[ticket_number]);
+  if (ticket_number && estado === ESTADO_ENTREGADO) await sincronizarSolicitud(ticket_number);
 
   // Notificar al cliente por WhatsApp que su caso fue registrado
   const notificacion = await notificarCaso(caso_number, 'creado');
@@ -210,7 +230,7 @@ router.post('/casos', wrap(async (req, res) => {
 // Regla: avanzar de estado exige pago registrado como "pagado"; cada avance se notifica al cliente.
 router.put('/casos/:num', wrap(async (req, res) => {
   const {technician,status,description,device,resumen,pago,name,ticket_number,phone} = req.body;
-  const actual = await queryOne('SELECT status, pago FROM casos WHERE caso_number=$1',[req.params.num]);
+  const actual = await queryOne('SELECT status, pago, ticket_number FROM casos WHERE caso_number=$1',[req.params.num]);
   if (!actual) return res.status(404).json({error:'Caso no encontrado'});
 
   const pagoEfectivo = pago !== undefined ? (pago || null) : actual.pago;
@@ -219,11 +239,16 @@ router.put('/casos/:num', wrap(async (req, res) => {
 
   await execute(
     `UPDATE casos SET technician=$1,status=$2,description=$3,device=$4,resumen=$5,pago=$6,name=$7,ticket_number=$8,
-       phone=COALESCE(NULLIF($10,''),phone),updated_at=NOW() WHERE caso_number=$9`,
-    [technician,status,description,device,resumen||'',pagoEfectivo,name,ticket_number,req.params.num,phone||null]
+       phone=COALESCE(NULLIF($10,''),phone),updated_at=NOW(),
+       entregado_at=CASE WHEN $2=$11 THEN COALESCE(entregado_at,NOW()) END WHERE caso_number=$9`,
+    [technician,status,description,device,resumen||'',pagoEfectivo,name,ticket_number,req.params.num,phone||null,ESTADO_ENTREGADO]
   );
 
   const estado_cambiado = !!status && status !== actual.status;
+  // Entregar cierra la solicitud; sacar un caso de «Entregado» la reabre
+  if (estado_cambiado && (status === ESTADO_ENTREGADO || actual.status === ESTADO_ENTREGADO)) {
+    for (const t of new Set([ticket_number, actual.ticket_number].filter(Boolean))) await sincronizarSolicitud(t);
+  }
   const notificacion = estado_cambiado ? await notificarCaso(req.params.num, 'avance') : null;
   res.json({ok:true,estado_cambiado,notificacion});
 }));

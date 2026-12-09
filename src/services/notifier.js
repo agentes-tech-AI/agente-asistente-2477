@@ -8,7 +8,7 @@
 const twilio = require('twilio');
 const { queryOne } = require('../data/database');
 const { logMessage } = require('./sessionManager');
-const { labelEstadoCaso } = require('./estados');
+const { labelEstadoCaso, ESTADO_ENTREGADO } = require('./estados');
 const { trackEvent, trackException } = require('../config/azure');
 
 const SITE_URL = 'https://recuperotusdatos.com';
@@ -68,6 +68,18 @@ function mensajeAvance(caso, estado) {
   );
 }
 
+// Cierre del proceso: constancia de entrega y agradecimiento
+function mensajeEntregado(caso, estado) {
+  const name = caso.name || 'cliente';
+  return (
+    `🤝 *Recupero 24/7 — Equipo entregado*\n\n` +
+    `Estimado/a *${name}*, registramos la entrega de su equipo` + (caso.device ? ` (${caso.device})` : '') +
+    ` del caso *${caso.caso_number}*` + (caso.ticket_number ? ` (ticket ${caso.ticket_number})` : '') + `.\n\n` +
+    `📊 Estado: *${estado}*\n\n` +
+    `Gracias por confiar en nosotros. Si tiene alguna consulta sobre sus datos, escríbanos por este medio.\n_${SITE_URL}_`
+  );
+}
+
 async function enviarWhatsApp(to, body, contentSid, variables) {
   const from = process.env.TWILIO_WHATSAPP_NUMBER;
   if (!from) return { ok: false, error: 'TWILIO_WHATSAPP_NUMBER no configurado' };
@@ -100,7 +112,8 @@ async function notificarCaso(casoNumber, tipo) {
     if (!to) return { ok: false, error: 'El caso no tiene un WhatsApp de contacto válido (ticket o teléfono)' };
 
     const estado     = await labelEstadoCaso(caso.status) || caso.status || '—';
-    const body       = tipo === 'creado' ? mensajeCasoCreado(caso, estado) : mensajeAvance(caso, estado);
+    const body       = tipo === 'creado' ? mensajeCasoCreado(caso, estado)
+                     : caso.status === ESTADO_ENTREGADO ? mensajeEntregado(caso, estado) : mensajeAvance(caso, estado);
     const contentSid = tipo === 'creado' ? process.env.TWILIO_CONTENT_SID_CASO_CREADO : process.env.TWILIO_CONTENT_SID_CASO_AVANCE;
     const variables  = { 1: caso.name || 'cliente', 2: caso.caso_number, 3: caso.ticket_number || '—', 4: estado };
 
