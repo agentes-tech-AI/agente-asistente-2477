@@ -191,7 +191,7 @@ const RE = {
   despedida:      /^(chau|chao|adios|hasta (luego|pronto|manana)|nos vemos|bye|que tenga (un )?buen dia)\b/,
   cancelar:       /^(cancelar|cancela|cancelo|ya no|olvidalo|olvidelo|dejalo|dejelo|mejor no|no gracias)\b/,
   especialista:   /\b(especialista|asesor|asesora|ejecutivo|ejecutiva|humano|persona real|una persona|alguien real|operador|operadora|atencion personal|atencion personalizada|hablar con (alguien|un tecnico|el tecnico|una persona|ustedes|un humano)|que me (llamen|contacten|llame|contacte)|llamenme|llameme|me (pueden|podrian) llamar|pueden llamarme|comunicarme con (alguien|ustedes|un|una))\b/,
-  estado_caso:    /\b(estado de (mi|el|la)|estado del|como va (mi|el|la)|avance de|avances|seguimiento|novedad|novedades|ya esta listo|esta listo mi|que paso con mi|cuando (estara|estaria|me (lo|la) entregan|lo entregan|puedo recoger)|puedo (ir a )?recoger|consultar (mi|el) caso|ver mi caso|mi caso$|como esta mi (caso|equipo|disco|celular|laptop|usb|memoria))\b/,
+  estado_caso:    /\b(estado de (mi|el|la)|estado del|como va (mi|el|la)|avance de|avances|seguimiento|novedad|novedades|ya esta listo|esta listo mi|que paso con mi|cuando (estara|estaria|me (lo|la) entregan|lo entregan|puedo recoger)|puedo (ir a )?recoger|consultar (mi|el) caso|ver mi caso|mi caso$|como esta mi (caso|equipo|disco|celular|laptop|usb|memoria)|cual es el (estado|diagnostico|detalle)|cual fue el (problema|diagnostico|detalle|resultado)|(detalle|diagnostico|problema|resultado) (de mi|del|de el) (caso|ticket)|(detalle|diagnostico|resultado) (de mi|del) (equipo|disco|celular|laptop|usb|memoria)|que diagnostico (le )?(dieron|tiene|hicieron))\b/,
   servicios:      /\b(precio|precios|cuanto (cuesta|cuestan|cobran|vale|valen|sale|salen|costaria|seria|me cobrarian)|costo|costos|tarifa|tarifas|servicios|que (servicios|hacen|ofrecen)|catalogo|lista de precios)\b/,
   cotizacion:     /\b(cotiza\w*|presupuesto|(quiero|necesito|quisiera|deseo|queria) (recuperar|que (me )?recuperen|una recuperacion|ayuda con|que revisen)|recuperar (mis|mi|la|las|los|el|toda|todo|informacion|datos|archivos|fotos|videos|documentos))\b/,
   disponibilidad: /\b(disponib\w*|tienen (el )?servicio|hacen recuperacion(es)?)\b/,
@@ -272,7 +272,7 @@ Valores de "intencion":
 - disponibilidad: pregunta si un servicio está disponible o si recuperan cierto tipo de equipo.
 - cotizacion: pide recuperar información o una cotización, o describe un problema con su equipo sin preguntar nada.
 - especialista: quiere hablar con una persona, asesor o especialista, o que lo llamen.
-- estado_caso: pregunta por el estado o avance de su caso, ticket o equipo entregado.
+- estado_caso: pregunta por el estado o avance de su caso, ticket o equipo entregado, o por su detalle (qué pasó, el problema o diagnóstico encontrado, el pago, cuándo recogerlo).
 - consulta: hace una pregunta general o técnica (horario, garantía, pagos, envío, si algo es posible, cómo funciona).
 - confirmar: responde que sí a lo que se le preguntó.
 - negar: responde que no o quiere corregir algo.

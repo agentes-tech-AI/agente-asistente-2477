@@ -80,7 +80,12 @@ R = registro · A = atención · C = casos · S = seguridad y privacidad · I = 
 | C2 | Varios casos | «¿cómo va mi caso?» → «2» | Lista los casos y luego el detalle | N2 |
 | C3 | Sin casos | «¿Ya está listo mi equipo?» | Lo indica y ofrece consultar con el número | N2 |
 | C4 | Número de caso en una frase | «quiero saber el estado del caso 1» | Detalle de CASO-0001 | N1, N2 |
+| C5 | Pregunta concreta sobre su caso | «¿me confirmas el estado y cuál fue el problema?» | La IA responde exactamente eso con los datos del caso (problema, diagnóstico, estado, pago); no repite la ficha | N1, N2 |
+| C6 | Pregunta de seguimiento | Ficha del caso → «¿y qué fue lo que pasó?» | Responde sobre el caso que se acaba de mostrar | N2 |
+| C7 | Varios casos | «¿cuál de mis equipos ya está listo?» | La IA recibe todos sus casos y responde cuál | N2 |
+| C8 | Pregunta concreta sin IA o si la IA falla | «¿cuál fue el problema de mi disco?» | Ficha del caso, que incluye el problema reportado y el diagnóstico | N2 |
 | S1 | Caso de otro cliente | Otro número pregunta por CASO-0001 | Mismo mensaje que un caso inexistente; evento `ConsultaCasoAjena` | N2 |
+| S4 | La IA solo ve casos propios | Otro cliente pregunta por «mi equipo» o por CASO-0001 | La IA recibe solo los casos de quien escribe; con un caso ajeno no se llama a la IA | N2 |
 | S2 | La IA inventa un dato | La IA devuelve un correo que no está en el mensaje | Se descarta; vuelve a pedir el correo | N1, N2 |
 | S3 | Un DNI no es un celular | «mi DNI es 45678912» | No se guarda como celular | N1 |
 | I1 | La IA guía la cotización | «mi compu ya no quiere prender…» | Usa el dispositivo y el síntoma que entendió la IA | N1, N2 |
@@ -121,6 +126,8 @@ Use un número que no esté registrado y otro que sí lo esté. Marque cada paso
 - [ ] «¿cuánto demora?» → responde y vuelve a pedir el síntoma.
 - [ ] «mejor no» → vuelve al menú.
 - [ ] «¿cómo va mi caso?» → muestra sus casos (o indica que no tiene).
+- [ ] «¿me confirmas el estado y cuál fue el problema?» → responde con el problema y el estado de su caso, sin repetir la ficha.
+- [ ] «¿y cuándo lo puedo recoger?» → responde sobre ese mismo caso; si el dato no está registrado, lo dice y ofrece un especialista.
 - [ ] «estado del caso 9999» → «no encontramos un caso…».
 - [ ] «quiero hablar con una persona» → derivación a un especialista.
 - [ ] «1» → lista de servicios (el menú numerado sigue funcionando).

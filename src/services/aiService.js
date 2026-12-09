@@ -72,10 +72,20 @@ async function buildPrecios() {
   }
 }
 
+// Cómo usar los datos de los casos del cliente (solo los suyos: los filtra quien llama)
+const INSTRUCCIONES_CASOS = `El cliente tiene casos registrados en el laboratorio. Si pregunta por su caso, su equipo, ` +
+  `el problema, el diagnóstico, el estado, el pago o la entrega, respóndale directamente con los DATOS DE SUS CASOS: ` +
+  `mencione el número de caso y conteste exactamente lo que preguntó (no repita la ficha completa). ` +
+  `Si lo que pregunta no figura en los datos o dice "aún no registrado", dígale con amabilidad que todavía no está ` +
+  `registrado y que puede escribir *especialista* para que un técnico se lo confirme. ` +
+  `No invente diagnósticos, montos, fechas ni plazos que no estén en los datos. ` +
+  `Si tiene varios casos y no queda claro a cuál se refiere, pregúntele cuál. Máximo 6 líneas.`;
+
 // Responde una consulta en lenguaje natural. Devuelve null si la IA no está
 // configurada, falla o no alcanza el tiempo: quien llama decide la alternativa (FAQ, mensaje de ayuda).
 // `tiempoMaxMs`: lo que queda del tiempo de respuesta del mensaje (Twilio espera ~15 s).
-async function askAI(userMessage, history = [], { nombre, tiempoMaxMs = Infinity } = {}) {
+// `casos`: datos de los casos del propio cliente (texto) para responder preguntas sobre ellos.
+async function askAI(userMessage, history = [], { nombre, tiempoMaxMs = Infinity, casos = null } = {}) {
   if (!iaDisponible()) return null;
   const timeout = Math.min(parseInt(process.env.AI_TIMEOUT_MS || '9000', 10), tiempoMaxMs);
   if (timeout < 1500) return null;
@@ -87,6 +97,7 @@ async function askAI(userMessage, history = [], { nombre, tiempoMaxMs = Infinity
         faqs.slice(0, 2).map(f => `P: ${f.question}\nR: ${f.answer}`).join('\n\n');
     }
     if (nombre) system += `\n\nEl cliente se llama ${nombre}.`;
+    if (casos)  system += `\n\n${INSTRUCCIONES_CASOS}\n\nDATOS DE SUS CASOS (del sistema, ya verificados):\n${casos}`;
 
     const messages = [
       { role: 'system', content: system },
