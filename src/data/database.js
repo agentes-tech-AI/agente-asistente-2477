@@ -228,6 +228,9 @@ async function initSchema() {
   await execute("ALTER TABLE conversations ADD COLUMN IF NOT EXISTS contact_phone TEXT DEFAULT NULL").catch(()=>{});
   await execute("ALTER TABLE conversations ADD COLUMN IF NOT EXISTS external_user_id TEXT DEFAULT NULL").catch(()=>{});
   await execute("ALTER TABLE tickets ADD COLUMN IF NOT EXISTS contact_phone TEXT DEFAULT NULL").catch(()=>{});
+  // Preguntas frecuentes fijas (dirección y horario): se reconocen por su clave
+  await execute("ALTER TABLE faq ADD COLUMN IF NOT EXISTS clave TEXT DEFAULT NULL").catch(()=>{});
+  await execute("CREATE UNIQUE INDEX IF NOT EXISTS faq_clave_unica ON faq (clave) WHERE clave IS NOT NULL").catch(()=>{});
   console.log('[DB] Esquema OK ✓');
   await seedData();
 }
@@ -237,6 +240,19 @@ async function initSchema() {
 async function seedData() {
   await seedServices();
   await seedFaqs();
+  await seedFaqsEmpresa();
+}
+
+// Dirección y horario como preguntas frecuentes: se crean si faltan y luego se editan desde el panel
+async function seedFaqsEmpresa() {
+  const { FAQ_EMPRESA } = require('../config/empresa');
+  for (const f of FAQ_EMPRESA) {
+    await execute(
+      `INSERT INTO faq (clave,question,answer,keywords) SELECT $1::text,$2::text,$3::text,$4::text
+        WHERE NOT EXISTS (SELECT 1 FROM faq WHERE clave=$1::text)`,
+      [f.clave, f.question, f.answer, f.keywords]
+    ).catch(err => console.error('[DB] FAQ de la empresa:', err.message));
+  }
 }
 
 async function seedServices() {

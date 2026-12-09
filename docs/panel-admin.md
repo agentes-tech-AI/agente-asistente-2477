@@ -98,6 +98,17 @@ Guion manual (con datos de prueba):
   últimos 30 días. El gráfico «Casos por etapa» muestra solo el trabajo en curso.
 - El asistente de WhatsApp informa la fecha de entrega cuando el cliente consulta su caso.
 
+## Dirección y horario en Preguntas frecuentes
+
+- La dirección y el horario que da el asistente ya no están fijos en el código: son las preguntas
+  «¿Dónde están ubicados?» y «¿Cuál es su horario de atención?» de **Configuración → Preguntas frecuentes**,
+  marcadas «Dato de la empresa». Se crean solas al arrancar si faltan (columna `faq.clave`).
+- Lo que se escriba en su respuesta es lo que el asistente usa: con IA (va en sus instrucciones y el filtro de
+  datos inventados lo acepta), sin IA (respuesta fija) y en la línea de horario de los mensajes de solicitud
+  registrada y de atención por especialista.
+- Se pueden editar, pero no eliminar ni dejar sin respuesta. Los textos iniciales están en `src/config/empresa.js`.
+- Web, correo y WhatsApp de la empresa siguen en `src/config/empresa.js`.
+
 ## Pendiente para la fase 2
 
 Usuarios con acceso propio, roles y registro de quién hizo cada cambio; quitar la clave en la URL (`?key=`);

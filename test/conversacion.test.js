@@ -594,6 +594,30 @@ describe('Datos de la empresa: sin inventar', () => {
     assert.equal(await chat(A)('vivo en Miraflores, ¿me queda cerca?'), respuesta);
   });
 
+  prueba('la dirección y el horario que da el asistente son los de Preguntas frecuentes', async () => {
+    const original = await db.query(`SELECT clave, answer FROM faq WHERE clave IN ('ubicacion','horario')`);
+    assert.equal(original.length, 2, 'se crean al iniciar');
+    const nueva = 'Estamos en Av. Primavera 1234, Santiago de Surco, Lima.';
+    try {
+      await db.execute(`UPDATE faq SET answer=$1 WHERE clave='ubicacion'`, [nueva]);
+      await db.execute(`UPDATE faq SET answer='Atendemos de lunes a sábado de 8:00 a.m. a 8:00 p.m.' WHERE clave='horario'`);
+      await registrar(A);
+      // Con IA: la recibe en sus instrucciones y puede darla (no se descarta como inventada)
+      const llamadas = iaSimulada({ clasificar: () => ({ intencion: 'consulta' }), responder: () => 'Nuestra dirección es Av. Primavera 1234, Santiago de Surco.' });
+      assert.equal(await chat(A)('¿cuál es la dirección?'), 'Nuestra dirección es Av. Primavera 1234, Santiago de Surco.');
+      assert.ok(llamadas.instrucciones[0].includes(nueva));
+      assert.match(llamadas.instrucciones[0], /lunes a sábado de 8:00 a\.m\. a 8:00 p\.m\./);
+      // Sin IA: la respuesta fija también usa los textos editados
+      ai.__setClientParaPruebas(null);
+      const r = await chat(A)('¿dónde están ubicados? ¿y su horario?');
+      assert.ok(r.includes(nueva), r);
+      assert.match(r, /lunes a sábado de 8:00 a\.m\. a 8:00 p\.m\./);
+      assert.match(await chat(A)('quiero hablar con un especialista'), /⏰ Atendemos de lunes a sábado/);
+    } finally {
+      for (const f of original) await db.execute('UPDATE faq SET answer=$1 WHERE clave=$2', [f.answer, f.clave]);
+    }
+  });
+
   prueba('sin IA: ubicación, horario y emergencias con los datos oficiales', async () => {
     await registrar(A);
     const enviar = chat(A);

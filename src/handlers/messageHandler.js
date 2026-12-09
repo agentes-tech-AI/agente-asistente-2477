@@ -7,7 +7,7 @@
 // con una persona») y el asistente lo atiende sin perder el paso en que estaba.
 const { query, execute, nextTicketNumber } = require('../data/database');
 const { getSession, updateSession, logMessage, getHistory } = require('../services/sessionManager');
-const { askAI, buscarFAQ, iaDisponible, respuestaInstitucional } = require('../services/aiService');
+const { askAI, buscarFAQ, iaDisponible, respuestaInstitucional, datosEmpresa } = require('../services/aiService');
 const nlu                  = require('../services/nlu');
 const { norm, contarPalabras } = require('../services/texto');
 const { checkLimit, typingDelay } = require('../services/rateLimiter');
@@ -16,7 +16,8 @@ const { labelEstadoCaso, labelEstadoPago } = require('../services/estados');
 const { destinoWhatsApp }  = require('../services/notifier');
 
 const SITE_URL = 'https://recuperotusdatos.com';
-const HORARIO  = '⏰ Horario: Lun–Vie 9am–7pm | Sáb 9am–2pm';
+// Horario vigente: el de la pregunta frecuente «horario», que se edita en el panel
+const lineaHorario = async () => `⏰ ${(await datosEmpresa()).horario}`;
 
 const EJEMPLOS =
   `• _«Quiero cotizar la recuperación de un disco»_\n` +
@@ -467,7 +468,7 @@ async function responderTexto(phone, text, session) {
   const ia = await askAI(text, history, { nombre: session.name, tiempoMaxMs: tiempoRestante(session) });
   if (ia) return ia;
   // Sin IA (o con una respuesta descartada por datos inventados): ubicación y horario oficiales
-  const fija = respuestaInstitucional(text);
+  const fija = respuestaInstitucional(text, await datosEmpresa());
   if (fija) return fija;
   const [faq] = await buscarFAQ(text);
   return faq ? faq.answer : null;
@@ -502,7 +503,7 @@ async function derivarEspecialista(phone, session, prefijo = '') {
   trackEvent('SolicitudEspecialista', { phone });
   return enviar(phone,
     `${prefijo}👨‍💻 *Atención por especialista*\n\nEstimado/a *${name}*, un especialista de *Recupero 24/7* se comunicará con usted a la brevedad.\n\n` +
-    `🎫 Ticket: *${ticket || '—'}*\n${HORARIO}\n\nMás información en:\n${SITE_URL}`,
+    `🎫 Ticket: *${ticket || '—'}*\n${await lineaHorario()}\n\nMás información en:\n${SITE_URL}`,
     'waiting', ctxBase(session));
 }
 
@@ -787,7 +788,7 @@ async function registrarCotizacion(phone, session, c, prefijo = '') {
     `🔧 Problema: ${c.sintoma}\n` +
     `⚡ Urgencia: ${urg}\n\n` +
     `Un especialista de *Recupero 24/7* se comunicará con usted a la brevedad.\n\n` +
-    `${HORARIO}\n🌐 ${SITE_URL}`
+    `${await lineaHorario()}\n🌐 ${SITE_URL}`
   );
 }
 

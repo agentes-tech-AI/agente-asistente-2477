@@ -313,7 +313,9 @@ router.delete('/services/:code', wrap(async (req, res) => {
 }));
 
 // ── FAQs ──────────────────────────────────────────────────
-router.get('/faq', wrap(async (req, res) => res.json(await query('SELECT * FROM faq ORDER BY id'))));
+// Las preguntas con `clave` (dirección y horario) son datos de la empresa que usa el asistente:
+// van primero y se pueden editar, pero no eliminar ni dejar sin respuesta.
+router.get('/faq', wrap(async (req, res) => res.json(await query('SELECT * FROM faq ORDER BY (clave IS NULL), id'))));
 router.post('/faq', wrap(async (req, res) => {
   const {question,answer,keywords} = req.body;
   const row = await queryOne('INSERT INTO faq (question,answer,keywords) VALUES ($1,$2,$3) RETURNING id',[question,answer,keywords||'']);
@@ -321,10 +323,13 @@ router.post('/faq', wrap(async (req, res) => {
 }));
 router.put('/faq/:id', wrap(async (req, res) => {
   const {question,answer,keywords} = req.body;
+  if (!String(question || '').trim() || !String(answer || '').trim()) return res.status(400).json({error:'La pregunta y la respuesta son obligatorias.'});
   await execute('UPDATE faq SET question=$1,answer=$2,keywords=$3 WHERE id=$4',[question,answer,keywords,req.params.id]);
   res.json({ok:true});
 }));
 router.delete('/faq/:id', wrap(async (req, res) => {
+  const fija = await queryOne('SELECT clave FROM faq WHERE id=$1 AND clave IS NOT NULL',[req.params.id]);
+  if (fija) return res.status(400).json({error:'Esta pregunta guarda un dato de la empresa que usa el asistente (dirección u horario): puede editarla, pero no eliminarla.'});
   await execute('DELETE FROM faq WHERE id=$1',[req.params.id]);
   res.json({ok:true});
 }));
