@@ -209,6 +209,84 @@ describe('Crear caso desde una solicitud', () => {
   });
 });
 
+describe('Entrega del equipo (etapa final «Entregado»)', () => {
+  const datos = (status, pago = 'pagado', ticket_number = 'RTD-0001') =>
+    ({ technician: 'Carlos', status, description: '', device: 'Disco Seagate', resumen: '', pago, name: 'Ana Pérez', ticket_number });
+
+  prueba('la etapa «Entregado» existe y es la última', async () => {
+    const r = await llamar('/estados');
+    const entregado = r.cuerpo.find(e => e.nombre === 'entregado');
+    assert.equal(entregado.label, 'Entregado');
+    assert.equal(Math.max(...r.cuerpo.map(e => e.orden)), entregado.orden);
+  });
+
+  prueba('no se entrega sin el pago registrado como «Pagado»', async () => {
+    await solicitud('RTD-0001', { status: 'en_proceso' });
+    await caso('CASO-0001', { ticket: 'RTD-0001', status: 'listo_recoger', pago: 'pendiente' });
+    const r = await llamar('/casos/CASO-0001', { metodo: 'PUT', datos: datos('entregado', 'pendiente') });
+    assert.equal(r.status, 400);
+    assert.match(r.cuerpo.error, /Pagado/);
+    assert.equal((await db.queryOne(`SELECT entregado_at FROM casos WHERE caso_number='CASO-0001'`)).entregado_at, null);
+  });
+
+  prueba('entregar guarda la fecha, cierra la solicitud y envía la constancia al cliente', async () => {
+    await solicitud('RTD-0001', { status: 'en_proceso' });
+    await caso('CASO-0001', { ticket: 'RTD-0001', status: 'listo_recoger', pago: 'pagado', diasAtras: 10 });
+    const r = await llamar('/casos/CASO-0001', { metodo: 'PUT', datos: datos('entregado') });
+    assert.equal(r.status, 200);
+    assert.equal(r.cuerpo.estado_cambiado, true);
+    assert.equal(r.cuerpo.notificacion.ok, true);
+    const c = await db.queryOne(`SELECT status, entregado_at FROM casos WHERE caso_number='CASO-0001'`);
+    assert.equal(c.status, 'entregado');
+    assert.ok(c.entregado_at, 'se guarda la fecha de entrega');
+    assert.equal((await db.queryOne(`SELECT status FROM tickets WHERE ticket_number='RTD-0001'`)).status, 'cerrado');
+    const aviso = await db.queryOne(`SELECT body FROM messages WHERE direction='out' ORDER BY id DESC LIMIT 1`);
+    assert.match(aviso.body, /Equipo entregado/);
+    assert.match(aviso.body, /CASO-0001/);
+    // Los días del caso se cuentan hasta la entrega, no hasta hoy
+    await db.execute(`UPDATE casos SET entregado_at = created_at + INTERVAL '3 days' WHERE caso_number='CASO-0001'`);
+    const ficha = await llamar('/casos/CASO-0001');
+    assert.equal(ficha.cuerpo.caso.dias_abierto, 3);
+    assert.ok(ficha.cuerpo.caso.entregado_at);
+  });
+
+  prueba('la solicitud sigue en proceso mientras tenga otro caso sin entregar', async () => {
+    await solicitud('RTD-0001', { status: 'en_proceso' });
+    await caso('CASO-0001', { ticket: 'RTD-0001', status: 'listo_recoger', pago: 'pagado' });
+    await caso('CASO-0002', { ticket: 'RTD-0001', status: 'en_revision', pago: 'pendiente' });
+    await llamar('/casos/CASO-0001', { metodo: 'PUT', datos: datos('entregado') });
+    assert.equal((await db.queryOne(`SELECT status FROM tickets WHERE ticket_number='RTD-0001'`)).status, 'en_proceso');
+  });
+
+  prueba('sacar un caso de «Entregado» borra la fecha y reabre la solicitud', async () => {
+    await solicitud('RTD-0001', { status: 'cerrado' });
+    await caso('CASO-0001', { ticket: 'RTD-0001', status: 'entregado', pago: 'pagado' });
+    await db.execute(`UPDATE casos SET entregado_at = NOW() WHERE caso_number='CASO-0001'`);
+    const r = await llamar('/casos/CASO-0001', { metodo: 'PUT', datos: datos('listo_recoger') });
+    assert.equal(r.status, 200);
+    assert.equal((await db.queryOne(`SELECT entregado_at FROM casos WHERE caso_number='CASO-0001'`)).entregado_at, null);
+    assert.equal((await db.queryOne(`SELECT status FROM tickets WHERE ticket_number='RTD-0001'`)).status, 'en_proceso');
+  });
+
+  prueba('un caso entregado no cuenta como activo ni fuera de plazo y tiene su vista', async () => {
+    await caso('CASO-0001', { status: 'entregado', pago: 'pagado', diasAtras: 20 });
+    await db.execute(`UPDATE casos SET entregado_at = NOW() - INTERVAL '2 days' WHERE caso_number='CASO-0001'`);
+    await caso('CASO-0002', { status: 'en_revision', pago: 'pagado', diasAtras: 9 });
+    await caso('CASO-0003', { status: 'entregado', pago: 'pagado', diasAtras: 60 });
+    await db.execute(`UPDATE casos SET entregado_at = NOW() - INTERVAL '40 days' WHERE caso_number='CASO-0003'`);
+    const ids = r => r.cuerpo.map(c => c.caso_number);
+    assert.deepEqual(ids(await llamar('/casos?vista=activos')), ['CASO-0002']);
+    assert.deepEqual(ids(await llamar('/casos?vista=fuera_de_plazo')), ['CASO-0002']);
+    assert.deepEqual(ids(await llamar('/casos?vista=entregados')), ['CASO-0001', 'CASO-0003'], 'del más reciente al más antiguo');
+    const s = (await llamar('/stats')).cuerpo;
+    assert.equal(s.indicadores.casos_activos, 1);
+    assert.equal(s.indicadores.casos_fuera_de_plazo, 1);
+    assert.equal(s.indicadores.casos_entregados_30d, 1, 'solo los entregados en los últimos 30 días');
+    assert.equal(s.casos_pendientes, 1);
+    assert.ok(!s.por_etapa.some(x => x.status === 'entregado'), 'el gráfico de etapas es del trabajo en curso');
+  });
+});
+
 describe('Búsqueda global e indicadores', () => {
   prueba('buscar encuentra casos, solicitudes y conversaciones', async () => {
     await solicitud('RTD-0001', { name: 'Rosa Fernández' });

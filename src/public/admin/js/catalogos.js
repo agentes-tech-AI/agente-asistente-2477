@@ -29,8 +29,14 @@ export function nombrePago(clave) {
 }
 
 // Colores por etapa: los de las etapas conocidas; el resto, azul
-const COLOR_ETAPA = { no_iniciado: 'gris', en_revision: 'teal', espera_repuestos: 'morado', espera_usuario: 'ambar', listo_recoger: 'verde', cancelado: 'rojo', por_cancelar: 'ambar' };
+const COLOR_ETAPA = { no_iniciado: 'gris', en_revision: 'teal', espera_repuestos: 'morado', espera_usuario: 'ambar', listo_recoger: 'verde', entregado: 'azul', cancelado: 'rojo', por_cancelar: 'ambar' };
 export const chipEtapa = clave => html`<span class="chip ${COLOR_ETAPA[clave] || 'azul'}">${nombreEtapa(clave)}</span>`;
+
+// Etapa que cierra el proceso y si el panel la ofrece (puede desactivarse en Configuración)
+export const ENTREGADO = 'entregado';
+export const hayEtapaEntregado = () => etapas().some(e => e.nombre === ENTREGADO);
+// Caso aún en el laboratorio (misma regla que el servidor): solo a estos se les cuenta el plazo
+export const casoActivo = c => !['cancelado', 'listo_recoger', 'por_cancelar', ENTREGADO].includes(c.status) && c.pago !== 'cancelado';
 export function chipPago(clave) {
   if (!clave) return html`<span class="chip gris">Sin registrar</span>`;
   const p = (cache.pagos || []).find(x => x.nombre === clave);

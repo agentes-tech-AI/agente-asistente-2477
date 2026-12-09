@@ -5,8 +5,11 @@ const { query, queryOne } = require('../data/database');
 // administrables estados_caso / estados_pago (con fallback a la clave).
 const ESTADO_EMOJI = {
   no_iniciado:'⏳', en_revision:'🔍', espera_repuestos:'🔧', espera_usuario:'💬',
-  listo_recoger:'✅', por_cancelar:'⚠️', cancelado:'❌',
+  listo_recoger:'✅', entregado:'🤝', por_cancelar:'⚠️', cancelado:'❌',
 };
+
+// Etapa con la que termina el proceso: el equipo ya se entregó al cliente
+const ESTADO_ENTREGADO = 'entregado';
 const PAGO_EMOJI = { pendiente:'⏳', pagado:'✅', por_cancelar:'⚠️', cancelado:'❌' };
 
 async function labelDesdeTabla(tabla, clave, emojis) {
@@ -49,4 +52,4 @@ async function validarAvanceEstado(estadoActual, estadoNuevo, pago) {
   return null;
 }
 
-module.exports = { ESTADO_EMOJI, PAGO_EMOJI, labelDesdeTabla, labelEstadoCaso, labelEstadoPago, estadoInicial, validarAvanceEstado };
+module.exports = { ESTADO_EMOJI, ESTADO_ENTREGADO, PAGO_EMOJI, labelDesdeTabla, labelEstadoCaso, labelEstadoPago, estadoInicial, validarAvanceEstado };

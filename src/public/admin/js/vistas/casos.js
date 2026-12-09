@@ -1,7 +1,7 @@
 // Casos: lista con vistas guardadas, filtros y búsqueda en el servidor. Cada fila abre la ficha del caso.
 import { obtener, consulta } from '../api.js';
 import { html, pintar, paginador, demorar, chipDias, fmtFecha } from '../ui.js';
-import { cargarCatalogos, etapas, pagos, tecnicos, chipEtapa, chipPago, opciones } from '../catalogos.js';
+import { cargarCatalogos, etapas, pagos, tecnicos, chipEtapa, chipPago, opciones, casoActivo } from '../catalogos.js';
 
 const VISTAS = [
   { id: 'activos', texto: 'Activos' },
@@ -9,6 +9,7 @@ const VISTAS = [
   { id: 'sin_tecnico', texto: 'Sin técnico' },
   { id: 'pago_pendiente', texto: 'Pago pendiente' },
   { id: 'listos', texto: 'Listos para recoger' },
+  { id: 'entregados', texto: 'Entregados' },
   { id: 'todos', texto: 'Todos' },
 ];
 const LIMITE = 25;
@@ -23,7 +24,7 @@ export async function mostrar(el, { params, vigente }) {
   estado.offset = 0;
 
   pintar(el, html`
-    <div class="encabezado"><div><h1>Casos</h1><p>Equipos en el laboratorio. Abra un caso para ver su historial, cambiar la etapa o registrar el pago.</p></div>
+    <div class="encabezado"><div><h1>Casos</h1><p>Equipos de los clientes. Abra un caso para ver su historial, cambiar la etapa, registrar el pago o la entrega.</p></div>
 </div>
     <section class="tarjeta">
       <div class="filtros">
@@ -57,7 +58,9 @@ export async function mostrar(el, { params, vigente }) {
         <td data-label="Técnico">${!c.technician || c.technician === 'Sin asignar' ? html`<span class="chip ambar">Sin asignar</span>` : c.technician}</td>
         <td data-label="Etapa">${chipEtapa(c.status)}</td>
         <td data-label="Pago">${chipPago(c.pago)}${c.evidencia_nombre ? html`<span class="sec">Con comprobante</span>` : ''}</td>
-        <td data-label="Abierto">${chipDias(c.dias_abierto)}</td>
+        <td data-label="Abierto">${casoActivo(c) ? chipDias(c.dias_abierto)
+          : c.entregado_at ? html`<span class="sec nowrap" style="margin:0" title="Entregado el ${fmtFecha(c.entregado_at)}">${c.dias_abierto} d · entregado</span>`
+          : html`<span class="sec nowrap" style="margin:0">${c.dias_abierto} d</span>`}</td>
       </tr>`)}</tbody></table></div>${paginador({ total, offset: estado.offset, limit: LIMITE })}`);
     lista.querySelectorAll('tr[data-ir]').forEach(tr => tr.addEventListener('click', e => {
       if (e.target.closest('a,button')) return;

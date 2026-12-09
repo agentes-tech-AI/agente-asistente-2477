@@ -84,6 +84,20 @@ Guion manual (con datos de prueba):
 |---|---|---|
 | `PLAZO_CASO_DIAS` | 7 | Días tras los cuales un caso activo se considera fuera de plazo |
 
+## Fase 2 — Etapa «Entregado» (cierre del proceso)
+
+- Nueva etapa final **Entregado** (orden 6), después de «Listo para recoger». Se crea sola al arrancar la app.
+- En la ficha de un caso «Listo para recoger» la acción principal es **Marcar como entregado**: pide confirmación,
+  guarda la fecha de entrega (`casos.entregado_at`) y envía al cliente la constancia por WhatsApp
+  («Equipo entregado»). Como todo avance, exige el pago en «Pagado»; si no lo está, ofrece registrarlo.
+- Al entregar, la solicitud de origen pasa a **Cerrada** (si no tiene otros casos pendientes). Si el caso se
+  regresa a otra etapa, se borra la fecha de entrega y la solicitud vuelve a «En proceso».
+- Un caso entregado deja de contar como activo y nunca aparece «fuera de plazo»; sus días se cuentan hasta la
+  entrega. Tampoco se marca «fuera de plazo» un caso «Listo para recoger» (antes sí, en la ficha).
+- Casos tiene la vista **Entregados** (los más recientes primero) e Inicio el indicador de entregados de los
+  últimos 30 días. El gráfico «Casos por etapa» muestra solo el trabajo en curso.
+- El asistente de WhatsApp informa la fecha de entrega cuando el cliente consulta su caso.
+
 ## Pendiente para la fase 2
 
 Usuarios con acceso propio, roles y registro de quién hizo cada cambio; quitar la clave en la URL (`?key=`);

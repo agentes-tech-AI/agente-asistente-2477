@@ -521,6 +521,18 @@ describe('Preguntas sobre el caso', () => {
     assert.ok(llamadas.instrucciones[0].includes('CASO-0001') && llamadas.instrucciones[0].includes('CASO-0002'));
   });
 
+  prueba('un caso entregado muestra la fecha de entrega en la ficha y a la IA', async () => {
+    await registrar(A);
+    await crearCaso('CASO-0001', { ...CASO_ANA, status: 'entregado' });
+    await db.execute(`UPDATE casos SET entregado_at = NOW() WHERE caso_number='CASO-0001'`);
+    const ficha = await chat(A)('¿cómo va mi caso?');
+    assert.match(ficha, /Estado: \*🤝 Entregado\*/);
+    assert.match(ficha, /Entregado el \d+ de \w+ de \d{4}/);
+    const llamadas = iaSimulada({ clasificar: () => ({ intencion: 'estado_caso' }), responder: () => 'Su equipo ya le fue entregado.' });
+    await chat(A)('¿ya puedo recoger mi disco?');
+    assert.match(llamadas.instrucciones[0], /Equipo entregado al cliente el .* \(proceso terminado\)/);
+  });
+
   prueba('si la IA falla, muestra la ficha', async () => {
     await registrar(A);
     await crearCaso('CASO-0001', CASO_ANA);
