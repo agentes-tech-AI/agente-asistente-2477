@@ -109,6 +109,20 @@ Guion manual (con datos de prueba):
 - Se pueden editar, pero no eliminar ni dejar sin respuesta. Los textos iniciales están en `src/config/empresa.js`.
 - Web, correo y WhatsApp de la empresa siguen en `src/config/empresa.js`.
 
+## Preguntas frecuentes de recuperación de datos
+
+- 17 preguntas que no dependen de datos por confirmar: primeros auxilios (ruido, equipo mojado, borrado,
+  formateo, programas gratuitos, caídas), diagnóstico y precio, equipos que se atienden, código olvidado,
+  etapas del caso y prevención. Los textos están en `src/data/faqs-recuperacion.js`.
+- Se cargan **una sola vez** al arrancar: la carga queda anotada en la tabla `migraciones_datos`. Después se
+  editan o borran desde el panel como cualquier otra, y una pregunta borrada no vuelve. No se duplica una
+  pregunta que ya exista con el mismo texto.
+- Sus palabras clave evitan términos generales que atraparían otros mensajes (por ejemplo, «olvide» sola
+  atraparía «olvidé mi número de caso»).
+- Las otras 27 preguntas de la propuesta esperan datos de la empresa (forma de pago, comprobantes, entrega de
+  datos, celulares, garantía, entre otros). Cuando estén confirmados, se agregan con otra carga única con
+  nombre nuevo.
+
 ## Pendiente para la fase 2
 
 Usuarios con acceso propio, roles y registro de quién hizo cada cambio; quitar la clave en la URL (`?key=`);

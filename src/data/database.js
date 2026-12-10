@@ -231,6 +231,11 @@ async function initSchema() {
   // Preguntas frecuentes fijas (dirección y horario): se reconocen por su clave
   await execute("ALTER TABLE faq ADD COLUMN IF NOT EXISTS clave TEXT DEFAULT NULL").catch(()=>{});
   await execute("CREATE UNIQUE INDEX IF NOT EXISTS faq_clave_unica ON faq (clave) WHERE clave IS NOT NULL").catch(()=>{});
+  // Cargas de datos que se hacen una sola vez (ver aplicarUnaVez)
+  await execute(`CREATE TABLE IF NOT EXISTS migraciones_datos (
+      nombre      TEXT PRIMARY KEY,
+      aplicada_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )`).catch(()=>{});
   console.log('[DB] Esquema OK ✓');
   await seedData();
 }
@@ -241,6 +246,40 @@ async function seedData() {
   await seedServices();
   await seedFaqs();
   await seedFaqsEmpresa();
+  await seedFaqsRecuperacion();
+}
+
+// Carga de datos que se hace una sola vez: queda anotada en migraciones_datos en la misma transacción.
+// Si falla, no se anota y se reintenta en el siguiente arranque. Así, lo que después se borre desde
+// el panel no vuelve a aparecer.
+async function aplicarUnaVez(nombre, cargar) {
+  const cliente = await getPool().connect();
+  try {
+    await cliente.query('BEGIN');
+    const { rowCount } = await cliente.query(
+      'INSERT INTO migraciones_datos (nombre) VALUES ($1) ON CONFLICT (nombre) DO NOTHING', [nombre]);
+    if (rowCount) await cargar(cliente);
+    await cliente.query('COMMIT');
+    if (rowCount) console.log(`[DB] Carga «${nombre}» aplicada ✓`);
+  } catch (err) {
+    await cliente.query('ROLLBACK').catch(() => {});
+    console.error(`[DB] Carga «${nombre}»:`, err.message);
+  } finally {
+    cliente.release();
+  }
+}
+
+// Preguntas frecuentes de recuperación de datos: se agregan una vez, sin duplicar las que ya existan
+async function seedFaqsRecuperacion() {
+  const { FAQS_RECUPERACION, CARGA_FAQS_RECUPERACION } = require('./faqs-recuperacion');
+  await aplicarUnaVez(CARGA_FAQS_RECUPERACION, async cliente => {
+    for (const f of FAQS_RECUPERACION) {
+      await cliente.query(
+        `INSERT INTO faq (question,answer,keywords) SELECT $1::text,$2::text,$3::text
+          WHERE NOT EXISTS (SELECT 1 FROM faq WHERE lower(question)=lower($1::text))`,
+        [f.question, f.answer, f.keywords]);
+    }
+  });
 }
 
 // Dirección y horario como preguntas frecuentes: se crean si faltan y luego se editan desde el panel
