@@ -1,5 +1,5 @@
-// Configuración: servicios y precios, preguntas frecuentes, y equipo y catálogos (técnicos, síntomas, etapas, pagos).
-import { obtener, crear, actualizar, borrar } from '../api.js';
+// Configuración: servicios y precios, preguntas frecuentes, equipo y catálogos (técnicos, síntomas, etapas, pagos) y usuarios.
+import { obtener, crear, actualizar, borrar, esAdmin, usuarioActual } from '../api.js';
 import { html, pintar, abrirDialogo, confirmar, leerCampos, conEspera, aviso, soles, icono } from '../ui.js';
 import { cargarCatalogos } from '../catalogos.js';
 
@@ -15,7 +15,7 @@ function formulario({ titulo, campos, valores = {}, alGuardar, alEliminar, texto
       const id = 'cf-' + c.nombre, v = valores[c.nombre] ?? c.defecto ?? '';
       const ctrl = c.tipo === 'textarea' ? html`<textarea id="${id}" name="${c.nombre}">${v}</textarea>`
         : c.tipo === 'select' ? html`<select id="${id}" name="${c.nombre}">${Object.entries(c.opciones).map(([k, t]) => html`<option value="${k}" ${String(v) === k ? html`selected` : ''}>${t}</option>`)}</select>`
-        : html`<input id="${id}" name="${c.nombre}" type="${c.tipo || 'text'}" value="${v}" ${c.bloqueado ? html`disabled` : ''} ${c.paso ? html`step="${c.paso}"` : ''}>`;
+        : html`<input id="${id}" name="${c.nombre}" type="${c.tipo || 'text'}" value="${v}" ${c.autocompletar ? html`autocomplete="${c.autocompletar}"` : ''} ${c.bloqueado ? html`disabled` : ''} ${c.paso ? html`step="${c.paso}"` : ''}>`;
       return html`<div class="campo"><label for="${id}">${c.etiqueta}</label>${ctrl}${c.ayuda ? html`<small>${c.ayuda}</small>` : ''}</div>`;
     })}</form>`,
     pie: html`${alEliminar ? html`<button type="button" class="btn btn-peligro izq" data-eliminar>${icono('basura')}Eliminar</button>` : ''}
@@ -185,9 +185,73 @@ async function equipo(el, vigente) {
   }));
 }
 
+// ── Usuarios (solo administradores) ───────────────────────
+const ROLES = { usuario: 'Usuario: todo el panel, menos usuarios', admin: 'Administrador: también administra usuarios' };
+async function usuarios(el, vigente) {
+  if (!esAdmin()) {
+    pintar(el, html`<div class="encabezado"><div><h1>Usuarios</h1></div></div>
+      <div class="tarjeta"><div class="vacio">Solo un administrador puede ver y administrar los usuarios.</div></div>`);
+    return;
+  }
+  const lista = await obtener('/usuarios');
+  if (!vigente()) return;
+  const yo = usuarioActual() || {};
+  const recargar = () => usuarios(el, vigente);
+  const campos = ({ nuevo, principal }) => [
+    { nombre: 'nombres', etiqueta: 'Nombres' },
+    { nombre: 'apellidos', etiqueta: 'Apellidos' },
+    { nombre: 'usuario', etiqueta: 'Usuario', autocompletar: 'off', ayuda: 'Con este nombre ingresa al panel. Letras sin tildes, números, punto o guion.' },
+    { nombre: 'ubicacion', etiqueta: 'Ubicación', ayuda: 'Sede, ciudad o área. Por ejemplo: Laboratorio Surco' },
+    ...(principal ? [] : [
+      { nombre: 'rol', etiqueta: 'Rol', tipo: 'select', opciones: ROLES, defecto: 'usuario' },
+      { nombre: 'clave', etiqueta: nuevo ? 'Contraseña' : 'Nueva contraseña', tipo: 'password', autocompletar: 'new-password',
+        ayuda: nuevo ? 'Mínimo 8 caracteres. Entréguela a la persona por un medio seguro.' : 'Déjela vacía para no cambiarla. Mínimo 8 caracteres.' },
+    ]),
+  ];
+  const nombreDe = u => [u.nombres, u.apellidos].filter(Boolean).join(' ');
+  pintar(el, html`
+    <div class="encabezado"><div><h1>Usuarios</h1><p>Las personas que ingresan al panel. Cada una entra con su usuario y contraseña.</p></div>
+      <div class="acciones"><button type="button" class="btn btn-p" data-nuevo>${icono('mas')}Nuevo usuario</button></div></div>
+    <section class="tarjeta">${tabla([['Nombre', '32%'], ['Usuario', '18%'], ['Ubicación', '28%'], ['Rol', '22%']], lista.map(u => html`<tr class="fila-enlace" data-id="${u.id}" tabindex="0">
+      <td data-label="Nombre"><b>${nombreDe(u)}</b>${u.id === yo.id ? html` <span class="sec">(usted)</span>` : ''}</td>
+      <td data-label="Usuario">${u.usuario}</td>
+      <td data-label="Ubicación">${u.ubicacion || html`<span class="sec">—</span>`}</td>
+      <td data-label="Rol"><span class="chip ${u.rol === 'admin' ? 'azul' : 'gris'}">${u.principal ? 'Administrador principal' : u.rol === 'admin' ? 'Administrador' : 'Usuario'}</span></td></tr>`), 'No hay usuarios registrados.')}</section>
+    <p class="sec" style="margin-top:12px">El administrador principal ingresa con la clave de acceso del servidor y no se puede eliminar.</p>`);
+  el.querySelector('[data-nuevo]').addEventListener('click', () => formulario({
+    titulo: 'Nuevo usuario', campos: campos({ nuevo: true }),
+    alGuardar: async v => { await crear('/usuarios', v); recargar(); },
+  }));
+  const abrir = tr => {
+    const u = lista.find(x => String(x.id) === tr.dataset.id);
+    const puedeEliminar = !u.principal && u.id !== yo.id;
+    formulario({
+      titulo: u.principal ? 'Editar administrador principal' : 'Editar usuario', campos: campos({ nuevo: false, principal: u.principal }), valores: u,
+      alGuardar: async v => {
+        await actualizar('/usuarios/' + u.id, v);
+        if (u.id === yo.id) {   // el saludo, el pie del menú y los permisos usan estos datos
+          const { clave, ...datos } = v;
+          Object.assign(yo, datos);
+          document.dispatchEvent(new CustomEvent('panel:usuario'));
+        }
+        recargar();
+      },
+      ...(puedeEliminar ? {
+        alEliminar: async () => { await borrar('/usuarios/' + u.id); recargar(); },
+        textoEliminar: `Se eliminará el usuario «${u.usuario}» (${nombreDe(u)}). Ya no podrá ingresar al panel.`,
+      } : {}),
+    });
+  };
+  el.querySelectorAll('tr[data-id]').forEach(tr => {
+    tr.addEventListener('click', () => abrir(tr));
+    tr.addEventListener('keydown', e => { if (e.key === 'Enter') abrir(tr); });
+  });
+}
+
 export async function mostrar(el, { m, vigente }) {
   const seccion = m[1];
   if (seccion === 'servicios') return servicios(el, vigente);
   if (seccion === 'faq') return faq(el, vigente);
+  if (seccion === 'usuarios') return usuarios(el, vigente);
   return equipo(el, vigente);
 }

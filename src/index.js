@@ -10,22 +10,25 @@ const path        = require('path');
 const { initSchema }    = require('./data/database');
 const { handleMessage } = require('./handlers/messageHandler');
 const adminRoutes       = require('./routes/admin');
+const { crearEstaticos, comprimirJson } = require('./routes/estaticos');
 
 const app  = express();
 const PORT = process.env.PORT || process.env.WEBSITES_PORT || 8080;
 
-// Archivos estáticos - PRIMERO antes de cualquier otro middleware
+// Archivos estáticos - PRIMERO antes de cualquier otro middleware.
+// En memoria, comprimidos y con versión (ver routes/estaticos.js); express.static queda de respaldo.
+const estaticos = crearEstaticos(path.join(__dirname, 'public'));
+app.use('/static/v', estaticos.conVersion);
+app.use('/static', estaticos.sinVersion);
 app.use('/static', express.static(path.join(__dirname, 'public')));
 
 app.use(express.urlencoded({ extended: false }));
 app.use(express.json({ limit: '10mb' })); // evidencias de pago en base64 (máx 5MB de archivo)
 
 // ── Panel Admin ($0 extra — incluido en el App Service) ────
-app.use('/api/admin', adminRoutes);
+app.use('/api/admin', comprimirJson, adminRoutes);
 // Acepta /admin y /ADMIN (case insensitive)
-app.get(['/admin', '/ADMIN', '/Admin'], (_, res) => {
-  res.sendFile(path.join(__dirname, 'public', 'admin.html'));
-});
+app.get(['/admin', '/ADMIN', '/Admin'], estaticos.paginaAdmin);
 
 // ── Estado interno ────────────────────────────────────────
 const appState = { dbReady: false };

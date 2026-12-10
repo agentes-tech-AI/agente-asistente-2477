@@ -278,7 +278,7 @@ customEvents
 | `AI_TIMEOUT_MS` | `9000` | Tiempo máximo de la IA para responder una consulta |
 | `AI_TEMPERATURE` | `0.2` | Creatividad de la IA al responder (0 a 1); baja para que no invente datos |
 | `RESPUESTA_MAX_MS` | `12000` | Tiempo máximo para responder un mensaje completo |
-| `TYPING_DELAY_MS` | `800` | Pausa «escribiendo…»; `0` en pruebas |
+| `TYPING_DELAY_MS` | `0` | Pausa «escribiendo…» antes de responder; desactivada por defecto |
 | `UMBRAL_NLU` | `0.9` | Precisión mínima de `evaluar-nlu` |
 
 ## 12. Riesgos y mitigaciones

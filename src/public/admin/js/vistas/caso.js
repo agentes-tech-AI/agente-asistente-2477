@@ -66,7 +66,7 @@ export function chat(mensajes, nombre) {
 
 export async function mostrar(el, { m, vigente }) {
   const numero = decodeURIComponent(m[1]);
-  await cargarCatalogos();
+  const catalogos = cargarCatalogos();   // en paralelo con la ficha del caso
   let d;
   try { d = await obtener('/casos/' + encodeURIComponent(numero)); }
   catch (e) {
@@ -75,6 +75,7 @@ export async function mostrar(el, { m, vigente }) {
       <div class="tarjeta"><div class="vacio"><h1 style="font-size:18px">No existe el caso ${numero}</h1><p>Puede que se haya eliminado. <a href="#/casos">Volver a Casos</a></p></div></div>`);
     return;
   }
+  await catalogos;
   if (!vigente()) return;
   const { caso, ticket, conversacion, otros_casos: otros, mensajes } = d;
   const r = leerResumen(ticket && ticket.summary);

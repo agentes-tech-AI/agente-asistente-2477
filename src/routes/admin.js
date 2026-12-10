@@ -4,6 +4,7 @@ const router  = express.Router();
 const { query, execute, queryOne, nextCasoNumber } = require('../data/database');
 const { estadoInicial, validarAvanceEstado, ESTADO_ENTREGADO } = require('../services/estados');
 const { notificarCaso, destinoWhatsApp } = require('../services/notifier');
+const ses = require('../services/sesiones');
 
 // Un caso abierto hace más de estos días se considera fuera de plazo (mismo umbral que la insignia roja del panel)
 const DIAS_FUERA_DE_PLAZO = parseInt(process.env.PLAZO_CASO_DIAS || '7', 10) || 7;
@@ -42,72 +43,226 @@ function construirWhere(condiciones) {
   return { where: partes.length ? `WHERE ${partes.join(' AND ')}` : '', params };
 }
 
-// ── Ping público ──────────────────────────────────────────
-router.get('/ping', function(req, res) {
-  res.json({ ok:true, time:new Date().toISOString(), hasKey:!!process.env.ADMIN_API_KEY, db:!!process.env.PGHOST });
-});
-
-// ── Auth ──────────────────────────────────────────────────
-function auth(req, res, next) {
-  const key = req.headers['x-admin-key'] || req.query.key;
-  if (!process.env.ADMIN_API_KEY) return res.status(503).json({ error:'ADMIN_API_KEY no configurada' });
-  if (key !== process.env.ADMIN_API_KEY) return res.status(401).json({ error:'No autorizado' });
-  next();
-}
-router.use(auth);
-
 const wrap = fn => (req,res,next) => fn(req,res,next).catch(err=>{
   console.error('[ADMIN]',err.message);
   res.status(500).json({error:err.message});
 });
 
-// ── STATS ─────────────────────────────────────────────────
-router.get('/stats', wrap(async (req, res) => {
-  const [convs]  = await query('SELECT COUNT(*)::int AS n FROM conversations');
-  const [msgs]   = await query('SELECT COUNT(*)::int AS n FROM messages');
-  const [today]  = await query("SELECT COUNT(*)::int AS n FROM messages WHERE created_at > NOW() - INTERVAL '24h' AND direction='in'");
-  const [tkts]   = await query("SELECT COUNT(*)::int AS n FROM tickets WHERE status='abierto'");
-  const [casosP] = await query(`SELECT COUNT(*)::int AS n FROM casos c WHERE ${CASO_ACTIVO}`);
-  const [svcs]   = await query('SELECT COUNT(*)::int AS n FROM services WHERE available=true');
-  const [faqs]   = await query('SELECT COUNT(*)::int AS n FROM faq');
-  const leads    = await query(`SELECT c.phone,c.contact_phone,c.context,c.name,c.updated_at,c.ticket_number,
-      (SELECT k.caso_number FROM casos k WHERE k.ticket_number=c.ticket_number ORDER BY k.created_at LIMIT 1) AS caso_number
-    FROM conversations c WHERE c.state='waiting' ORDER BY c.updated_at DESC LIMIT 20`);
+// ── Ping público ──────────────────────────────────────────
+// `arranque` cambia cada vez que el servidor se reinicia: confirma que un despliegue ya está en marcha.
+const ARRANQUE = new Date().toISOString();
+router.get('/ping', function(req, res) {
+  res.json({ ok:true, time:new Date().toISOString(), arranque:ARRANQUE, hasKey:!!process.env.ADMIN_API_KEY, db:!!process.env.PGHOST });
+});
 
-  // Indicadores de trabajo para la pantalla de Inicio
-  const [activos]   = await query(`SELECT COUNT(*)::int AS n FROM casos c WHERE ${CASO_ACTIVO}`);
-  const [atrasados] = await query(`SELECT COUNT(*)::int AS n FROM casos c WHERE ${CASO_ACTIVO} AND c.created_at < NOW() - make_interval(days => $1)`, [DIAS_FUERA_DE_PLAZO]);
-  const [sinTec]    = await query(`SELECT COUNT(*)::int AS n FROM casos c WHERE ${CASO_ACTIVO} AND ${SIN_TECNICO}`);
-  const [pagoPend]  = await query(`SELECT COUNT(*)::int AS n FROM casos c WHERE ${CASO_ACTIVO} AND COALESCE(c.pago,'') <> 'pagado'`);
-  const [listos]    = await query(`SELECT COUNT(*)::int AS n FROM casos c WHERE c.status='listo_recoger' AND COALESCE(c.pago,'') <> 'cancelado'`);
-  const [sinAtender] = await query(`SELECT COUNT(*)::int AS n FROM tickets t WHERE t.status='abierto'
+// ── Usuarios y sesiones ───────────────────────────────────
+// Si la tabla de usuarios aún no existe o la base no responde, la clave compartida sigue dando acceso.
+const PRINCIPAL_DE_RESPALDO = { id: 0, usuario: 'admin', nombres: 'Administrador', apellidos: '', ubicacion: '', rol: 'admin', principal: true };
+const ROLES = ['admin', 'usuario'];
+const publico = u => ({ id: u.id, usuario: u.usuario, nombres: u.nombres, apellidos: u.apellidos || '', ubicacion: u.ubicacion || '', rol: u.rol, principal: !!u.principal });
+
+async function usuarioPrincipal() {
+  const u = await queryOne('SELECT * FROM usuarios WHERE principal LIMIT 1').catch(() => null);
+  return u || PRINCIPAL_DE_RESPALDO;
+}
+
+// Cada petición del panel necesita a su usuario: se guarda unos segundos en memoria y se olvida
+// en cuanto se edita cualquier usuario.
+const cacheUsuarios = new Map();
+const TTL_CACHE_USUARIO_MS = 30000;
+const olvidarUsuarios = () => cacheUsuarios.clear();
+async function usuarioPorId(id) {
+  const k = String(id);
+  const c = cacheUsuarios.get(k);
+  if (c && c.hasta > Date.now()) return c.u;
+  const u = (k === '0' || k === 'principal') ? await usuarioPrincipal() : await queryOne('SELECT * FROM usuarios WHERE id=$1', [id]);
+  if (u) cacheUsuarios.set(k, { u, hasta: Date.now() + TTL_CACHE_USUARIO_MS });
+  return u;
+}
+
+// IP del cliente. Azure la agrega al final de X-Forwarded-For (a veces con puerto); lo anterior lo puede
+// escribir el propio cliente, así que no sirve para el freno de intentos fallidos.
+const ipDe = req => String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '')
+  .split(',').pop().trim().replace(/^(\d+\.\d+\.\d+\.\d+):\d+$/, '$1').replace(/^\[(.+)\]:\d+$/, '$1');
+
+// Ingreso con usuario y contraseña. El administrador principal usa como contraseña la clave compartida.
+const CIFRADO_FICTICIO = 'scrypt$' + Buffer.alloc(16).toString('base64') + '$' + Buffer.alloc(64).toString('base64');
+router.post('/sesion', wrap(async (req, res) => {
+  if (!process.env.ADMIN_API_KEY) return res.status(503).json({ error:'ADMIN_API_KEY no configurada' });
+  const usuario = String((req.body || {}).usuario || '').trim().toLowerCase();
+  const clave = String((req.body || {}).clave || '');
+  if (!usuario || !clave) return res.status(400).json({ error: 'Escriba su usuario y su contraseña.' });
+  const llave = `${ipDe(req)}|${usuario}`;
+  if (ses.ingresoBloqueado(llave)) return res.status(429).json({ error: 'Demasiados intentos fallidos. Espere unos minutos y vuelva a intentarlo.' });
+
+  let u = await queryOne('SELECT * FROM usuarios WHERE lower(usuario)=$1', [usuario]).catch(() => null);
+  if (!u && usuario === 'admin') { const p = await usuarioPrincipal(); if (p.id === 0) u = p; }
+  let correcta;
+  if (!u) { await ses.claveCorrecta(clave, CIFRADO_FICTICIO); correcta = false; }   // mismo tiempo exista o no
+  else if (u.principal) correcta = ses.igualSeguro(clave, process.env.ADMIN_API_KEY);
+  else correcta = await ses.claveCorrecta(clave, u.clave_hash);
+  if (!correcta) { ses.registrarFallo(llave); return res.status(401).json({ error: 'Usuario o contraseña incorrectos.' }); }
+
+  ses.registrarExito(llave);
+  res.json({ token: ses.crearSesion(u), usuario: publico(u) });
+}));
+
+// ── Auth ──────────────────────────────────────────────────
+// Sesión del panel (Authorization: Bearer …) o, por compatibilidad, la clave compartida
+// (x-admin-key o ?key=), que entra como el administrador principal.
+async function auth(req, res, next) {
+  if (!process.env.ADMIN_API_KEY) return res.status(503).json({ error:'ADMIN_API_KEY no configurada' });
+  try {
+    const bearer = /^Bearer\s+(.+)$/i.exec(req.headers.authorization || '');
+    if (bearer) {
+      const s = ses.leerSesion(bearer[1]);
+      const u = s && await usuarioPorId(s.u);
+      if (!u || ses.versionCredencial(u) !== s.v) return res.status(401).json({ error: 'La sesión venció. Ingrese de nuevo.' });
+      req.usuario = u;
+      return next();
+    }
+    const key = req.headers['x-admin-key'] || req.query.key;
+    if (key && ses.igualSeguro(key, process.env.ADMIN_API_KEY)) { req.usuario = await usuarioPorId('principal'); return next(); }
+    return res.status(401).json({ error:'No autorizado' });
+  } catch (err) {
+    console.error('[ADMIN] auth:', err.message);
+    return res.status(500).json({ error: err.message });
+  }
+}
+router.use(auth);
+
+const soloAdmin = (req, res, next) => (req.usuario && req.usuario.rol === 'admin')
+  ? next() : res.status(403).json({ error: 'Solo un administrador puede administrar usuarios.' });
+
+router.get('/yo', (req, res) => res.json(publico(req.usuario)));
+
+// Contador del menú (solicitudes abiertas sin caso): una sola consulta liviana
+router.get('/contadores', wrap(async (req, res) => {
+  const fila = await queryOne(`SELECT COUNT(*)::int AS n FROM tickets t WHERE t.status='abierto'
     AND NOT EXISTS (SELECT 1 FROM casos k WHERE k.ticket_number=t.ticket_number)`);
-  const [entregados] = await query("SELECT COUNT(*)::int AS n FROM casos c WHERE c.status='entregado' AND c.entregado_at > NOW() - INTERVAL '30 days'");
-  const [conversion] = await query(`SELECT COUNT(*)::int AS total,
-      COUNT(*) FILTER (WHERE EXISTS (SELECT 1 FROM casos k WHERE k.ticket_number=t.ticket_number))::int AS con_caso
-    FROM tickets t WHERE t.created_at > NOW() - INTERVAL '30 days'`);
-  const porEtapa = await query(`SELECT c.status, COUNT(*)::int AS n FROM casos c
-    WHERE c.status NOT IN ('cancelado','entregado') AND COALESCE(c.pago,'') <> 'cancelado' GROUP BY c.status`);
+  res.json({ solicitudes_sin_atender: fila?.n || 0 });
+}));
 
-  // Lo que requiere atención hoy (máx. 10 por tipo)
-  const casosAtrasados = await query(`SELECT ${COLS_CASO} FROM casos c WHERE ${CASO_ACTIVO}
-    AND c.created_at < NOW() - make_interval(days => $1) ORDER BY c.created_at LIMIT 10`, [DIAS_FUERA_DE_PLAZO]);
-  const casosSinTecnico = await query(`SELECT ${COLS_CASO} FROM casos c WHERE ${CASO_ACTIVO} AND ${SIN_TECNICO} ORDER BY c.created_at LIMIT 10`);
-  const casosListos = await query(`SELECT ${COLS_CASO}, EXTRACT(DAY FROM NOW() - c.updated_at)::int AS dias_listo FROM casos c
-    WHERE c.status='listo_recoger' AND COALESCE(c.pago,'') <> 'cancelado' ORDER BY c.updated_at LIMIT 10`);
-  const solicitudesSinAtender = await query(`SELECT t.ticket_number,t.phone,t.contact_phone,t.name,t.email,t.summary,t.status,t.created_at
-    FROM tickets t WHERE t.status='abierto' AND NOT EXISTS (SELECT 1 FROM casos k WHERE k.ticket_number=t.ticket_number)
-    ORDER BY t.created_at DESC LIMIT 10`);
+// Valida los datos de un usuario; devuelve el mensaje de error o null
+function errorDeUsuario(d, { nuevo, principal }) {
+  if (!/^[a-z0-9._-]{3,40}$/.test(d.usuario)) return 'El usuario debe tener de 3 a 40 caracteres: letras sin tildes, números, punto, guion o guion bajo.';
+  if (!d.nombres) return 'Escriba los nombres.';
+  if (d.nombres.length > 80 || d.apellidos.length > 80) return 'Los nombres y apellidos pueden tener hasta 80 caracteres.';
+  if (d.ubicacion.length > 120) return 'La ubicación puede tener hasta 120 caracteres.';
+  if (!ROLES.includes(d.rol)) return 'Elija un rol válido.';
+  if (principal && d.clave) return 'La contraseña del administrador principal es la clave de acceso del servidor (ADMIN_API_KEY).';
+  if (nuevo && !d.clave) return 'Escriba una contraseña.';
+  if (d.clave && d.clave.length < ses.LARGO_MINIMO_CLAVE) return `La contraseña debe tener al menos ${ses.LARGO_MINIMO_CLAVE} caracteres.`;
+  return null;
+}
+const leerUsuario = b => ({
+  usuario: String(b.usuario || '').trim().toLowerCase(),
+  nombres: String(b.nombres || '').trim(),
+  apellidos: String(b.apellidos || '').trim(),
+  ubicacion: String(b.ubicacion || '').trim(),
+  rol: String(b.rol || 'usuario'),
+  clave: String(b.clave || ''),
+});
+const usuarioRepetido = err => (err && err.code === '23505' ? 'Ya existe un usuario con ese nombre de usuario.' : null);
+
+router.get('/usuarios', soloAdmin, wrap(async (req, res) => {
+  res.json(await query(`SELECT id,usuario,nombres,apellidos,ubicacion,rol,principal,created_at
+    FROM usuarios ORDER BY principal DESC, lower(nombres), lower(apellidos)`));
+}));
+router.post('/usuarios', soloAdmin, wrap(async (req, res) => {
+  const d = leerUsuario(req.body || {});
+  const error = errorDeUsuario(d, { nuevo: true, principal: false });
+  if (error) return res.status(400).json({ error });
+  try {
+    const fila = await queryOne(`INSERT INTO usuarios (usuario,nombres,apellidos,ubicacion,rol,clave_hash)
+      VALUES ($1,$2,$3,$4,$5,$6) RETURNING id`, [d.usuario, d.nombres, d.apellidos, d.ubicacion, d.rol, await ses.cifrarClave(d.clave)]);
+    olvidarUsuarios();
+    res.json({ ok: true, id: fila.id });
+  } catch (err) {
+    const repetido = usuarioRepetido(err);
+    if (repetido) return res.status(400).json({ error: repetido });
+    throw err;
+  }
+}));
+router.put('/usuarios/:id', soloAdmin, wrap(async (req, res) => {
+  const actual = await queryOne('SELECT * FROM usuarios WHERE id=$1', [req.params.id]);
+  if (!actual) return res.status(404).json({ error: 'Usuario no encontrado' });
+  const d = leerUsuario(req.body || {});
+  if (actual.principal) d.rol = 'admin';   // el principal siempre es administrador
+  const error = errorDeUsuario(d, { nuevo: false, principal: actual.principal });
+  if (error) return res.status(400).json({ error });
+  try {
+    await execute(`UPDATE usuarios SET usuario=$1,nombres=$2,apellidos=$3,ubicacion=$4,rol=$5,
+        clave_hash=COALESCE($6,clave_hash),updated_at=NOW() WHERE id=$7`,
+      [d.usuario, d.nombres, d.apellidos, d.ubicacion, d.rol, d.clave ? await ses.cifrarClave(d.clave) : null, actual.id]);
+  } catch (err) {
+    const repetido = usuarioRepetido(err);
+    if (repetido) return res.status(400).json({ error: repetido });
+    throw err;
+  }
+  olvidarUsuarios();
+  res.json({ ok: true });
+}));
+router.delete('/usuarios/:id', soloAdmin, wrap(async (req, res) => {
+  const actual = await queryOne('SELECT id, principal FROM usuarios WHERE id=$1', [req.params.id]);
+  if (!actual) return res.status(404).json({ error: 'Usuario no encontrado' });
+  if (actual.principal) return res.status(400).json({ error: 'El administrador principal no se puede eliminar.' });
+  if (Number(actual.id) === Number(req.usuario.id)) return res.status(400).json({ error: 'No puede eliminar su propio usuario.' });
+  await execute('DELETE FROM usuarios WHERE id=$1', [actual.id]);
+  olvidarUsuarios();
+  res.json({ ok: true });
+}));
+
+// ── STATS ─────────────────────────────────────────────────
+// Las consultas van en paralelo y los conteos de casos salen de una sola pasada por la tabla
+// (antes eran unas 20 consultas, una tras otra).
+router.get('/stats', wrap(async (req, res) => {
+  const [[totales], [casos], porEtapa, leads, casosAtrasados, casosSinTecnico, casosListos, solicitudesSinAtender] = await Promise.all([
+    query(`SELECT
+        (SELECT COUNT(*) FROM conversations)::int AS convs,
+        (SELECT COUNT(*) FROM messages)::int AS msgs,
+        (SELECT COUNT(*) FROM messages WHERE created_at > NOW() - INTERVAL '24h' AND direction='in')::int AS hoy,
+        (SELECT COUNT(*) FROM tickets WHERE status='abierto')::int AS tickets_abiertos,
+        (SELECT COUNT(*) FROM services WHERE available=true)::int AS servicios,
+        (SELECT COUNT(*) FROM faq)::int AS faqs,
+        (SELECT COUNT(*) FROM tickets t WHERE t.status='abierto'
+          AND NOT EXISTS (SELECT 1 FROM casos k WHERE k.ticket_number=t.ticket_number))::int AS sin_atender,
+        (SELECT COUNT(*) FROM tickets t WHERE t.created_at > NOW() - INTERVAL '30 days')::int AS solicitudes_30d,
+        (SELECT COUNT(*) FROM tickets t WHERE t.created_at > NOW() - INTERVAL '30 days'
+          AND EXISTS (SELECT 1 FROM casos k WHERE k.ticket_number=t.ticket_number))::int AS con_caso_30d`),
+    query(`SELECT
+        COUNT(*) FILTER (WHERE ${CASO_ACTIVO})::int AS activos,
+        COUNT(*) FILTER (WHERE ${CASO_ACTIVO} AND c.created_at < NOW() - make_interval(days => $1))::int AS atrasados,
+        COUNT(*) FILTER (WHERE ${CASO_ACTIVO} AND ${SIN_TECNICO})::int AS sin_tecnico,
+        COUNT(*) FILTER (WHERE ${CASO_ACTIVO} AND COALESCE(c.pago,'') <> 'pagado')::int AS pago_pendiente,
+        COUNT(*) FILTER (WHERE c.status='listo_recoger' AND COALESCE(c.pago,'') <> 'cancelado')::int AS listos,
+        COUNT(*) FILTER (WHERE c.status='entregado' AND c.entregado_at > NOW() - INTERVAL '30 days')::int AS entregados_30d
+      FROM casos c`, [DIAS_FUERA_DE_PLAZO]),
+    query(`SELECT c.status, COUNT(*)::int AS n FROM casos c
+      WHERE c.status NOT IN ('cancelado','entregado') AND COALESCE(c.pago,'') <> 'cancelado' GROUP BY c.status`),
+    query(`SELECT c.phone,c.contact_phone,c.context,c.name,c.updated_at,c.ticket_number,
+        (SELECT k.caso_number FROM casos k WHERE k.ticket_number=c.ticket_number ORDER BY k.created_at LIMIT 1) AS caso_number
+      FROM conversations c WHERE c.state='waiting' ORDER BY c.updated_at DESC LIMIT 20`),
+    // Lo que requiere atención hoy (máx. 10 por tipo)
+    query(`SELECT ${COLS_CASO} FROM casos c WHERE ${CASO_ACTIVO}
+      AND c.created_at < NOW() - make_interval(days => $1) ORDER BY c.created_at LIMIT 10`, [DIAS_FUERA_DE_PLAZO]),
+    query(`SELECT ${COLS_CASO} FROM casos c WHERE ${CASO_ACTIVO} AND ${SIN_TECNICO} ORDER BY c.created_at LIMIT 10`),
+    query(`SELECT ${COLS_CASO}, EXTRACT(DAY FROM NOW() - c.updated_at)::int AS dias_listo FROM casos c
+      WHERE c.status='listo_recoger' AND COALESCE(c.pago,'') <> 'cancelado' ORDER BY c.updated_at LIMIT 10`),
+    query(`SELECT t.ticket_number,t.phone,t.contact_phone,t.name,t.email,t.summary,t.status,t.created_at
+      FROM tickets t WHERE t.status='abierto' AND NOT EXISTS (SELECT 1 FROM casos k WHERE k.ticket_number=t.ticket_number)
+      ORDER BY t.created_at DESC LIMIT 10`),
+  ]);
 
   res.json({
-    total_conversations: convs?.n||0, total_messages:msgs?.n||0, messages_today:today?.n||0,
-    open_tickets:tkts?.n||0, casos_pendientes:casosP?.n||0, active_services:svcs?.n||0,
-    total_faqs:faqs?.n||0, recent_leads:leads||[],
+    total_conversations: totales.convs, total_messages: totales.msgs, messages_today: totales.hoy,
+    open_tickets: totales.tickets_abiertos, casos_pendientes: casos.activos, active_services: totales.servicios,
+    total_faqs: totales.faqs, recent_leads: leads || [],
     dias_fuera_de_plazo: DIAS_FUERA_DE_PLAZO,
     indicadores: {
-      casos_activos: activos?.n||0, casos_fuera_de_plazo: atrasados?.n||0, casos_sin_tecnico: sinTec?.n||0,
-      casos_pago_pendiente: pagoPend?.n||0, casos_listos: listos?.n||0, solicitudes_sin_atender: sinAtender?.n||0,
-      casos_entregados_30d: entregados?.n||0, solicitudes_30d: conversion?.total||0, solicitudes_con_caso_30d: conversion?.con_caso||0,
+      casos_activos: casos.activos, casos_fuera_de_plazo: casos.atrasados, casos_sin_tecnico: casos.sin_tecnico,
+      casos_pago_pendiente: casos.pago_pendiente, casos_listos: casos.listos, solicitudes_sin_atender: totales.sin_atender,
+      casos_entregados_30d: casos.entregados_30d, solicitudes_30d: totales.solicitudes_30d, solicitudes_con_caso_30d: totales.con_caso_30d,
     },
     por_etapa: porEtapa,
     atencion: { casos_fuera_de_plazo: casosAtrasados, casos_sin_tecnico: casosSinTecnico, casos_listos: casosListos, solicitudes_sin_atender: solicitudesSinAtender },

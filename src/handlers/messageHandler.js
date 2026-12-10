@@ -41,12 +41,12 @@ const menuPrincipal = (name, ticket) => {
 // ═══ Enrutador principal ════════════════════════════════════
 async function handleMessage(phone, incomingText, meta = {}) {
   const { profileName, externalUserId } = meta;
-  const limit = await checkLimit(phone);
+  const recibidoEn = Date.now();
+  // El límite de mensajes y la sesión se leen a la vez (el primer mensaje de un número nunca está limitado)
+  const [limit, session] = await Promise.all([checkLimit(phone), getSession(phone)]);
   if (!limit.allowed) { console.log(`[RATE-LIMIT] ${phone}`); return null; }
 
-  const recibidoEn = Date.now();
   const text    = (incomingText || '').trim();
-  const session = await getSession(phone);
   session.recibidoEn = recibidoEn;   // solo en memoria: para el tiempo máximo de respuesta
 
   await logMessage(phone, 'in', text);

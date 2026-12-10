@@ -45,7 +45,8 @@ button,input,select,textarea{font:inherit;color:inherit}
 .menu .cuenta{background:var(--marca);color:#04262B;border-radius:999px;padding:0 8px;font-size:12px;font-weight:600;line-height:20px}
 .lateral-pie{margin-top:auto;display:flex;align-items:center;gap:10px;padding:12px 8px 0;border-top:1px solid rgba(255,255,255,.1)}
 .lateral-pie .avatar{background:#1E3A55;color:#fff}
-.lateral-pie div{flex:1;font-size:13px;color:#fff}
+.lateral-pie div{flex:1;min-width:0;font-size:13px;color:#fff}
+#pie-nombre,.lateral-pie small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .lateral-pie small{display:block;color:var(--lateral-suave)}
 .lateral-pie button{background:none;border:1px solid rgba(255,255,255,.2);color:var(--lateral-texto);border-radius:8px;min-height:34px;padding:0 10px;cursor:pointer;font-size:12px}
 .lateral-pie button:hover{background:rgba(255,255,255,.08)}

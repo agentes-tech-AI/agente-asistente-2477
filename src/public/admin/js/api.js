@@ -1,17 +1,31 @@
-// Cliente de la API del panel. La clave solo vive en memoria (al recargar se vuelve a pedir).
-let clave = '';
+// Cliente de la API del panel. La sesión se guarda en sessionStorage: sobrevive a recargar la página
+// y se borra al salir o al cerrar la pestaña.
+const LLAVE_SESION = 'recupero-panel-sesion';
+let token = leerGuardado();
+let usuario = null;
 let alExpirar = () => {};
 
-export const definirClave = k => { clave = k; };
+function leerGuardado() {
+  try { return sessionStorage.getItem(LLAVE_SESION) || ''; } catch (_) { return ''; }
+}
+function guardarSesion(t, u) {
+  token = t || '';
+  usuario = u || null;
+  try { if (token) sessionStorage.setItem(LLAVE_SESION, token); else sessionStorage.removeItem(LLAVE_SESION); } catch (_) { /* modo privado */ }
+}
+
 export const alExpirarSesion = fn => { alExpirar = fn; };
+export const usuarioActual = () => usuario;
+export const esAdmin = () => !!usuario && usuario.rol === 'admin';
+export const cerrarSesion = () => guardarSesion('', null);
 
 export async function api(ruta, { metodo = 'GET', datos, conTotal = false } = {}) {
   const r = await fetch('/api/admin' + ruta, {
     method: metodo,
-    headers: { 'Content-Type': 'application/json', 'x-admin-key': clave },
+    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
     body: datos !== undefined ? JSON.stringify(datos) : undefined,
   });
-  if (r.status === 401) { alExpirar(); throw Object.assign(new Error('La sesión no es válida. Ingrese la clave de nuevo.'), { status: 401 }); }
+  if (r.status === 401) { alExpirar(); throw Object.assign(new Error('La sesión venció. Ingrese de nuevo.'), { status: 401 }); }
   let cuerpo = null;
   try { cuerpo = await r.json(); } catch (_) { /* respuesta sin JSON */ }
   if (!r.ok) throw Object.assign(new Error((cuerpo && cuerpo.error) || `Error ${r.status}`), { status: r.status, datos: cuerpo });
@@ -32,16 +46,29 @@ export function consulta(params) {
   return s ? '?' + s : '';
 }
 
-// Comprobación de ingreso: servidor disponible y clave correcta
-export async function ingresar(k) {
-  const ping = await fetch('/api/admin/ping').then(r => {
-    if (!r.ok) throw new Error(`El servidor no responde (${r.status}).`);
-    return r.json();
-  });
-  if (!ping.hasKey) throw Object.assign(new Error('La clave del panel (ADMIN_API_KEY) no está configurada en el servidor.'), { ping });
-  const r = await fetch('/api/admin/stats', { headers: { 'x-admin-key': k } });
-  if (r.status === 401) throw Object.assign(new Error('La clave no es correcta.'), { ping });
-  if (!r.ok) throw Object.assign(new Error(`Error del servidor (${r.status}).`), { ping });
-  definirClave(k);
-  return ping;
+// Ingreso con usuario y contraseña (el administrador principal usa la clave de acceso de siempre)
+export async function ingresar(nombreUsuario, clave) {
+  let r;
+  try {
+    r = await fetch('/api/admin/sesion', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ usuario: nombreUsuario, clave }),
+    });
+  } catch (_) { throw new Error('No hay conexión con el servidor.'); }
+  let cuerpo = null;
+  try { cuerpo = await r.json(); } catch (_) { /* sin JSON */ }
+  if (!r.ok) throw Object.assign(new Error((cuerpo && cuerpo.error) || `Error del servidor (${r.status}).`), { diagnosticar: r.status >= 500 || r.status === 404 });
+  guardarSesion(cuerpo.token, cuerpo.usuario);
+  return usuario;
+}
+
+// Al recargar la página: retoma la sesión guardada si sigue vigente
+export async function restaurarSesion() {
+  if (!token) return null;
+  try { usuario = await api('/yo'); return usuario; } catch (_) { guardarSesion('', null); return null; }
+}
+
+// Estado del servidor, para explicar un error al ingresar
+export async function diagnostico() {
+  try { const r = await fetch('/api/admin/ping'); return r.ok ? await r.json() : null; } catch (_) { return null; }
 }

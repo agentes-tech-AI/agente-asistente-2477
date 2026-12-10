@@ -1,5 +1,5 @@
 // Inicio: lo que requiere atención hoy, indicadores útiles y solicitudes nuevas.
-import { obtener } from '../api.js';
+import { obtener, usuarioActual } from '../api.js';
 import { html, pintar, hace, leerResumen, chipUrgencia, telefonoVisible, icono, avisarCambio } from '../ui.js';
 import { cargarCatalogos, etapas, nombreEtapa, ENTREGADO } from '../catalogos.js';
 import { abrirFormularioCaso, abrirSolicitud, baseCasoDesdeSolicitud } from '../formularios.js';
@@ -14,8 +14,7 @@ function indicador({ titulo, valor, detalle, ir, alerta }) {
 }
 
 export async function mostrar(el, { vigente }) {
-  await cargarCatalogos();
-  const s = await obtener('/stats');
+  const [, s] = await Promise.all([cargarCatalogos(), obtener('/stats')]);
   if (!vigente()) return;
   const i = s.indicadores || {};
   const a = s.atencion || {};
@@ -42,7 +41,7 @@ export async function mostrar(el, { vigente }) {
   const nuevas = a.solicitudes_sin_atender || [];
 
   pintar(el, html`
-    <div class="encabezado"><div><h1>${saludo()}, equipo</h1><p>Esto es lo que requiere atención hoy</p></div></div>
+    <div class="encabezado"><div><h1>${saludo()}, ${(usuarioActual() || {}).nombres || 'equipo'}</h1><p>Esto es lo que requiere atención hoy</p></div></div>
     <section class="indicadores" aria-label="Indicadores">
       ${indicador({ titulo: 'Casos activos', valor: i.casos_activos || 0, detalle: `${i.casos_listos || 0} listos para recoger`, ir: '#/casos?vista=activos' })}
       ${indicador({ titulo: `Más de ${plazo} días abiertos`, valor: i.casos_fuera_de_plazo || 0, detalle: 'Casos activos fuera de plazo', ir: '#/casos?vista=fuera_de_plazo', alerta: i.casos_fuera_de_plazo > 0 })}

@@ -236,6 +236,22 @@ async function initSchema() {
       nombre      TEXT PRIMARY KEY,
       aplicada_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     )`).catch(()=>{});
+  // Usuarios del panel. El «principal» es el administrador que entra con la clave compartida
+  // (ADMIN_API_KEY): no se puede borrar ni dejar de ser administrador.
+  await execute(`CREATE TABLE IF NOT EXISTS usuarios (
+      id          SERIAL PRIMARY KEY,
+      usuario     TEXT NOT NULL,
+      nombres     TEXT NOT NULL,
+      apellidos   TEXT NOT NULL DEFAULT '',
+      ubicacion   TEXT NOT NULL DEFAULT '',
+      rol         TEXT NOT NULL DEFAULT 'usuario',
+      clave_hash  TEXT,
+      principal   BOOLEAN NOT NULL DEFAULT false,
+      created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )`).catch(()=>{});
+  await execute("CREATE UNIQUE INDEX IF NOT EXISTS usuarios_usuario_unico ON usuarios (lower(usuario))").catch(()=>{});
+  await execute("CREATE UNIQUE INDEX IF NOT EXISTS usuarios_un_principal ON usuarios (principal) WHERE principal").catch(()=>{});
   console.log('[DB] Esquema OK ✓');
   await seedData();
 }
@@ -247,6 +263,18 @@ async function seedData() {
   await seedFaqs();
   await seedFaqsEmpresa();
   await seedFaqsRecuperacion();
+  await seedAdministrador();
+}
+
+// El administrador principal existe siempre (entra con el usuario «admin» y la clave compartida;
+// después puede cambiar sus nombres, usuario y ubicación desde el panel)
+async function seedAdministrador() {
+  await execute(
+    `INSERT INTO usuarios (usuario, nombres, rol, principal)
+       SELECT 'admin', 'Administrador', 'admin', true
+        WHERE NOT EXISTS (SELECT 1 FROM usuarios WHERE principal)
+          AND NOT EXISTS (SELECT 1 FROM usuarios WHERE lower(usuario)='admin')`
+  ).catch(err => console.error('[DB] Administrador principal:', err.message));
 }
 
 // Carga de datos que se hace una sola vez: queda anotada en migraciones_datos en la misma transacción.
