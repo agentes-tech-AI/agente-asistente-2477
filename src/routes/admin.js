@@ -1,7 +1,8 @@
 // src/routes/admin.js — API REST Panel Administración v6
 const express = require('express');
 const router  = express.Router();
-const { query, execute, queryOne, nextCasoNumber } = require('../data/database');
+const { query, execute, queryOne, nextCasoNumber, seedFaqsEmpresa } = require('../data/database');
+const { FAQ_EMPRESA } = require('../config/empresa');
 const { estadoInicial, validarAvanceEstado, ESTADO_ENTREGADO } = require('../services/estados');
 const { notificarCaso, destinoWhatsApp } = require('../services/notifier');
 
@@ -315,7 +316,18 @@ router.delete('/services/:code', wrap(async (req, res) => {
 // ── FAQs ──────────────────────────────────────────────────
 // Las preguntas con `clave` (dirección y horario) son datos de la empresa que usa el asistente:
 // van primero y se pueden editar, pero no eliminar ni dejar sin respuesta.
-router.get('/faq', wrap(async (req, res) => res.json(await query('SELECT * FROM faq ORDER BY (clave IS NULL), id'))));
+// Si faltan (por ejemplo, porque el arranque no pudo crearlas), se crean al abrir la lista; si
+// tampoco se puede, el motivo viaja en la cabecera X-Aviso para que el panel lo muestre.
+router.get('/faq', wrap(async (req, res) => {
+  const listar = () => query('SELECT * FROM faq ORDER BY (clave IS NULL), id');
+  let lista = await listar();
+  if (FAQ_EMPRESA.some(e => !lista.some(f => f.clave === e.clave))) {
+    const errores = await seedFaqsEmpresa();
+    lista = await listar();
+    if (errores.length) res.set('X-Aviso', encodeURIComponent(`No se pudo crear la dirección o el horario. ${errores.join(' · ')}`));
+  }
+  res.json(lista);
+}));
 router.post('/faq', wrap(async (req, res) => {
   const {question,answer,keywords} = req.body;
   const row = await queryOne('INSERT INTO faq (question,answer,keywords) VALUES ($1,$2,$3) RETURNING id',[question,answer,keywords||'']);

@@ -35,7 +35,7 @@ async function llamar(ruta, { metodo = 'GET', datos, clave = process.env.ADMIN_A
     method: metodo, headers: { 'Content-Type': 'application/json', 'x-admin-key': clave },
     body: datos ? JSON.stringify(datos) : undefined,
   });
-  return { status: r.status, total: r.headers.get('X-Total-Count'), cuerpo: await r.json() };
+  return { status: r.status, total: r.headers.get('X-Total-Count'), aviso: r.headers.get('X-Aviso'), cuerpo: await r.json() };
 }
 
 function prueba(nombre, fn) {
@@ -336,6 +336,45 @@ describe('Búsqueda global e indicadores', () => {
     const r = await llamar('/faq/' + ubicacion.id, { metodo: 'PUT', datos: { ...ubicacion } });
     assert.equal(r.status, 200);
     assert.ok((await db.queryOne('SELECT 1 AS hay FROM faq WHERE id=$1', [ubicacion.id])).hay, 'sigue existiendo');
+  });
+
+  // Como en producción: filas cargadas con su propio id dejan el contador atrás y el INSERT choca.
+  const atrasarContador = () => db.execute("SELECT setval(pg_get_serial_sequence('faq','id'), (SELECT MIN(id) FROM faq), false)");
+  const clavesFijas = async () => (await db.query('SELECT clave FROM faq WHERE clave IS NOT NULL ORDER BY id')).map(f => f.clave);
+
+  prueba('con el contador de ids atrasado, la dirección y el horario se crean igual (al arrancar y al abrir la lista)', async () => {
+    await db.execute('DELETE FROM faq WHERE clave IS NOT NULL');
+    await atrasarContador();
+    await assert.rejects(db.execute("INSERT INTO faq (question,answer) VALUES ('x','y')"), e => e.code === '23505', 'el contador quedó atrás');
+
+    await db.initSchema();                        // arranque de la aplicación
+    assert.deepEqual(await clavesFijas(), ['ubicacion', 'horario']);
+
+    await db.execute('DELETE FROM faq WHERE clave IS NOT NULL');
+    await atrasarContador();
+    const r = await llamar('/faq');               // el panel abre Preguntas frecuentes
+    assert.equal(r.status, 200);
+    assert.equal(r.aviso, null);
+    assert.deepEqual(r.cuerpo.slice(0, 2).map(f => f.clave), ['ubicacion', 'horario']);
+    const nueva = await llamar('/faq', { metodo: 'POST', datos: { question: '¿Prueba?', answer: 'Sí.', keywords: '' } });
+    assert.equal(nueva.status, 200, 'también se pueden agregar preguntas nuevas');
+    await db.execute("DELETE FROM faq WHERE question='¿Prueba?'");
+  });
+
+  prueba('si la dirección y el horario no se pueden crear, el panel recibe el motivo y la lista igual', async () => {
+    await db.execute('DELETE FROM faq WHERE clave IS NOT NULL');
+    await db.execute("ALTER TABLE faq ADD COLUMN prueba_obligatoria TEXT NOT NULL DEFAULT 'x'");
+    await db.execute('ALTER TABLE faq ALTER COLUMN prueba_obligatoria DROP DEFAULT');
+    try {
+      const r = await llamar('/faq');
+      assert.equal(r.status, 200);
+      assert.ok(r.cuerpo.length > 0, 'se muestran las demás preguntas');
+      assert.match(decodeURIComponent(r.aviso), /No se pudo crear la dirección o el horario\. «¿Dónde están ubicados\?»: .*prueba_obligatoria/);
+    } finally {
+      await db.execute('ALTER TABLE faq DROP COLUMN prueba_obligatoria');
+    }
+    assert.equal((await llamar('/faq')).aviso, null, 'al corregirse, se crean sin aviso');
+    assert.deepEqual(await clavesFijas(), ['ubicacion', 'horario']);
   });
 
   prueba('la etapa «En revisión» se muestra con tilde', async () => {

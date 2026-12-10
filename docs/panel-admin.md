@@ -102,7 +102,13 @@ Guion manual (con datos de prueba):
 
 - La dirección y el horario que da el asistente ya no están fijos en el código: son las preguntas
   «¿Dónde están ubicados?» y «¿Cuál es su horario de atención?» de **Configuración → Preguntas frecuentes**,
-  marcadas «Dato de la empresa». Se crean solas al arrancar si faltan (columna `faq.clave`).
+  marcadas «Dato de la empresa». Se crean solas si faltan (columna `faq.clave`): al arrancar y, si no se
+  pudo, al abrir esa lista en el panel. Si tampoco entonces se pueden crear, el panel muestra el motivo en
+  rojo sobre la lista.
+- Antes de crearlas se alinea el contador de ids de `faq` (y el de `services`) con el mayor id existente.
+  Las preguntas de producción no salieron de este código (se cargaron aparte); si se cargaron con su propio
+  id, el contador queda atrás y el INSERT choca con un id ocupado. Es la causa más probable de que no
+  aparecieran tras el primer despliegue (los registros de Azure no se revisaron).
 - Lo que se escriba en su respuesta es lo que el asistente usa: con IA (va en sus instrucciones y el filtro de
   datos inventados lo acepta), sin IA (respuesta fija) y en la línea de horario de los mensajes de solicitud
   registrada y de atención por especialista.

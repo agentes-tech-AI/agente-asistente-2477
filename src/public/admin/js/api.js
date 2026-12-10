@@ -5,7 +5,7 @@ let alExpirar = () => {};
 export const definirClave = k => { clave = k; };
 export const alExpirarSesion = fn => { alExpirar = fn; };
 
-export async function api(ruta, { metodo = 'GET', datos, conTotal = false } = {}) {
+export async function api(ruta, { metodo = 'GET', datos, conTotal = false, conAviso = false } = {}) {
   const r = await fetch('/api/admin' + ruta, {
     method: metodo,
     headers: { 'Content-Type': 'application/json', 'x-admin-key': clave },
@@ -16,6 +16,12 @@ export async function api(ruta, { metodo = 'GET', datos, conTotal = false } = {}
   try { cuerpo = await r.json(); } catch (_) { /* respuesta sin JSON */ }
   if (!r.ok) throw Object.assign(new Error((cuerpo && cuerpo.error) || `Error ${r.status}`), { status: r.status, datos: cuerpo });
   if (conTotal) return { items: cuerpo || [], total: parseInt(r.headers.get('X-Total-Count') || '0', 10) || (cuerpo || []).length };
+  // Aviso del servidor junto con la respuesta (cabecera X-Aviso, codificada para viajar como texto ASCII)
+  if (conAviso) {
+    let aviso = r.headers.get('X-Aviso') || '';
+    try { aviso = decodeURIComponent(aviso); } catch (_) { /* se muestra tal cual */ }
+    return { items: cuerpo || [], aviso };
+  }
   return cuerpo;
 }
 

@@ -80,7 +80,7 @@ async function servicios(el, vigente) {
 
 // ── Preguntas frecuentes ──────────────────────────────────
 async function faq(el, vigente) {
-  const lista = await obtener('/faq');
+  const { items: lista, aviso: problema } = await obtener('/faq', { conAviso: true });
   if (!vigente()) return;
   const campos = [
     { nombre: 'question', etiqueta: 'Pregunta' },
@@ -95,6 +95,7 @@ async function faq(el, vigente) {
   pintar(el, html`
     <div class="encabezado"><div><h1>Preguntas frecuentes</h1><p>Respuestas que el asistente puede dar tal cual. La dirección y el horario que da el asistente salen de las preguntas marcadas «Dato de la empresa».</p></div>
       <div class="acciones"><button type="button" class="btn btn-p" data-nuevo>${icono('mas')}Nueva pregunta</button></div></div>
+    ${problema ? html`<div class="aviso error" style="margin-bottom:16px">${problema}</div>` : ''}
     <section class="tarjeta">${tabla([['Pregunta y respuesta', '70%'], ['Palabras clave', '30%']],
       lista.map(f => html`<tr class="fila-enlace" data-id="${f.id}"><td data-label="Pregunta"><b>${f.question}</b>${f.clave ? html` <span class="chip teal">Dato de la empresa</span>` : ''}<span class="sec">${(f.answer || '').slice(0, 140)}${(f.answer || '').length > 140 ? '…' : ''}</span></td>
         <td data-label="Palabras clave"><span class="sec">${(f.keywords || '').split(',').map(k => k.trim()).filter(Boolean).join(', ') || '—'}</span></td></tr>`), 'No hay preguntas registradas.')}</section>`);

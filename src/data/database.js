@@ -240,19 +240,39 @@ async function initSchema() {
 async function seedData() {
   await seedServices();
   await seedFaqs();
+  await alinearContadorIds('services').catch(err => console.error('[DB] Contador de services:', err.message));
   await seedFaqsEmpresa();
 }
 
-// Dirección y horario como preguntas frecuentes: se crean si faltan y luego se editan desde el panel
+// Lleva el contador de ids de una tabla por encima del mayor id que ya tiene. Si las filas se
+// cargaron con su propio id (fuera de esta aplicación), el contador queda atrás y cada INSERT
+// choca con un id ocupado. Nunca lo hace retroceder. `tabla` es siempre un nombre fijo del código.
+async function alinearContadorIds(tabla) {
+  await execute(
+    `SELECT setval(s::regclass, GREATEST((SELECT COALESCE(MAX(id),0) FROM ${tabla}), nextval(s::regclass)))
+       FROM pg_get_serial_sequence($1, 'id') AS s WHERE s IS NOT NULL`,
+    [tabla]
+  );
+}
+
+// Dirección y horario como preguntas frecuentes: se crean si faltan y luego se editan desde el panel.
+// Devuelve los errores (vacío si todo salió bien) para que el panel pueda mostrar el motivo.
 async function seedFaqsEmpresa() {
   const { FAQ_EMPRESA } = require('../config/empresa');
+  const errores = [];
+  const anotar = que => err => {
+    console.error('[DB] FAQ de la empresa:', que, err.message);
+    errores.push(`${que}: ${err.message}`);
+  };
+  await alinearContadorIds('faq').catch(anotar('contador de ids'));
   for (const f of FAQ_EMPRESA) {
     await execute(
       `INSERT INTO faq (clave,question,answer,keywords) SELECT $1::text,$2::text,$3::text,$4::text
         WHERE NOT EXISTS (SELECT 1 FROM faq WHERE clave=$1::text)`,
       [f.clave, f.question, f.answer, f.keywords]
-    ).catch(err => console.error('[DB] FAQ de la empresa:', err.message));
+    ).catch(anotar(`«${f.question}»`));
   }
+  return errores;
 }
 
 async function seedServices() {
@@ -310,4 +330,4 @@ async function seedFaqs() {
   console.log('[DB] FAQs insertadas ✓');
 }
 
-module.exports = { getPool, query, queryOne, execute, initSchema, nextTicketNumber, nextCasoNumber };
+module.exports = { getPool, query, queryOne, execute, initSchema, seedFaqsEmpresa, nextTicketNumber, nextCasoNumber };
