@@ -81,6 +81,12 @@ describe('Respuestas fijas de ubicación y horario', () => {
     }
   });
 
+  test('usa los textos de Preguntas frecuentes que se le pasan', () => {
+    const datos = { ubicacion: 'Estamos en Av. Primavera 1234, Surco.', horario: 'Atendemos de lunes a sábado.' };
+    assert.match(respuestaInstitucional('¿cuál es la dirección?', datos), /Av\. Primavera 1234, Surco\./);
+    assert.match(respuestaInstitucional('¿qué horario tienen?', datos), /de lunes a sábado\./);
+  });
+
   test('otras consultas no reciben la respuesta fija', () => {
     for (const m of ['quiero cotizar', 'como envio mi disco', '¿cuánto cuesta recuperar un USB?', '¿en cuántos días está listo?']) {
       assert.equal(respuestaInstitucional(m), null, m);

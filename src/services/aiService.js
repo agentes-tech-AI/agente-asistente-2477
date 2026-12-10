@@ -29,17 +29,21 @@ function getClient() {
 function __setClientParaPruebas(c) { clientePruebas = c || null; }
 
 // Datos oficiales de la empresa: son los únicos que el asistente puede dar (además de las preguntas
-// frecuentes y el catálogo que se administran desde el panel)
-const EMPRESA = {
-  ubicacion:   'Santiago de Surco, Lima, Perú',
-  horario:     'lunes a viernes de 9:00 a.m. a 7:00 p.m. y sábados de 9:00 a.m. a 2:00 p.m.',
-  emergencias: 'atendemos emergencias las 24 horas, los 7 días de la semana, previa coordinación con un especialista',
-  web:         'recuperotusdatos.com',
-  correo:      'contacto@recuperotusdatos.com',
-  whatsapp:    '+51 913 643 066',
-};
+// frecuentes y el catálogo que se administran desde el panel). Ubicación y horario: Preguntas frecuentes.
+const { EMPRESA } = require('../config/empresa');
 
-const SYSTEM_PROMPT = `Eres el Asistente Virtual de Recupero 24/7 (recuperotusdatos.com), empresa peruana especializada en recuperación de información digital, ubicada en ${EMPRESA.ubicacion}.
+// Ubicación y horario vigentes: las respuestas de las preguntas frecuentes fijas (clave «ubicacion» y
+// «horario»), que se editan en el panel. Si faltan o la base no responde, los textos iniciales.
+async function datosEmpresa() {
+  const datos = { ubicacion: EMPRESA.ubicacion, horario: EMPRESA.horario };
+  try {
+    const filas = await query("SELECT clave, answer FROM faq WHERE clave IN ('ubicacion','horario')");
+    for (const f of filas) if ((f.answer || '').trim()) datos[f.clave] = f.answer.trim();
+  } catch (_) {}
+  return datos;
+}
+
+const promptSistema = ({ ubicacion, horario }) => `Eres el Asistente Virtual de Recupero 24/7 (recuperotusdatos.com), empresa peruana especializada en recuperación de información digital.
 
 INSTRUCCIONES DE COMUNICACIÓN:
 - Utiliza siempre un lenguaje formal y profesional
@@ -62,26 +66,23 @@ INFORMACIÓN DE LA EMPRESA:
 - Web: ${EMPRESA.web}
 - Correo: ${EMPRESA.correo}
 - WhatsApp: ${EMPRESA.whatsapp}
-- Ubicación: ${EMPRESA.ubicacion}. No hay una dirección exacta (calle y número) que puedas dar: si el cliente la necesita para traer su equipo o enviarlo por courier, dile que un especialista se la confirma al coordinar la entrega
+- Ubicación: ${ubicacion}
+- Si el cliente necesita una dirección exacta (calle y número) que no figure en estos datos, dile que un especialista se la confirma al coordinar la entrega de su equipo, en persona o por courier
 - Servicios: recuperación de datos de discos duros, SSD, USB, RAID y celulares
 - Política: diagnóstico gratuito, cobro únicamente si se recuperan los datos
-- Horario de atención: ${EMPRESA.horario}
-- Emergencias: ${EMPRESA.emergencias}`;
+- Horario de atención y emergencias: ${horario}`;
 
 // Respuestas fijas sobre ubicación y horario: se usan cuando la IA no está disponible, no alcanza
 // el tiempo o su respuesta se descarta. Devuelve null si el mensaje no pregunta por eso.
+// `datos`: los de datosEmpresa() (por defecto, los textos iniciales).
 const RE_PREGUNTA_UBICACION = /\b(direccion|ubicad[oa]s?|ubicacion|donde (estan|quedan|queda|se encuentran|los encuentro|atienden|es la oficina|esta la oficina)|en que distrito|como llego|sede)\b/;
 const RE_PREGUNTA_HORARIO   = /\b(horarios?|a que hora|que dias (atienden|trabajan|abren|estan)|abren|cierran|sabados?|domingos?|feriados?|fines? de semana|24 ?(7|horas)|emergencias?)\b/;
 
-function respuestaInstitucional(mensaje) {
+function respuestaInstitucional(mensaje, datos = EMPRESA) {
   const n = norm(mensaje);
   const partes = [];
-  if (RE_PREGUNTA_UBICACION.test(n)) {
-    partes.push(`📍 Estamos en *${EMPRESA.ubicacion}*. La dirección exacta se la confirma un especialista al coordinar la entrega de su equipo, en persona o por courier.`);
-  }
-  if (RE_PREGUNTA_HORARIO.test(n)) {
-    partes.push(`🕘 Nuestro horario de atención es de ${EMPRESA.horario}. Para emergencias ${EMPRESA.emergencias}.`);
-  }
+  if (RE_PREGUNTA_UBICACION.test(n)) partes.push(`📍 ${datos.ubicacion}`);
+  if (RE_PREGUNTA_HORARIO.test(n))   partes.push(`🕘 ${datos.horario}`);
   if (!partes.length) return null;
   return `${partes.join('\n\n')}\n\nSi desea coordinar, escriba *especialista* y le comunico.`;
 }
@@ -134,8 +135,10 @@ async function askAI(userMessage, history = [], { nombre, tiempoMaxMs = Infinity
   const timeout = Math.min(parseInt(process.env.AI_TIMEOUT_MS || '9000', 10), tiempoMaxMs);
   if (timeout < 1500) return null;
   try {
-    const [faqs, precios] = await Promise.all([buscarFAQ(userMessage), buildPrecios()]);
-    let system = `${SYSTEM_PROMPT}\n\n${precios}`;
+    const [todas, precios, datos] = await Promise.all([buscarFAQ(userMessage), buildPrecios(), datosEmpresa()]);
+    let system = `${promptSistema(datos)}\n\n${precios}`;
+    // Ubicación y horario ya van en los datos de la empresa
+    const faqs = todas.filter(f => !f.clave);
     if (faqs.length) {
       system += `\n\nINFORMACIÓN RELEVANTE PARA ESTA CONSULTA:\n` +
         faqs.slice(0, 2).map(f => `P: ${f.question}\nR: ${f.answer}`).join('\n\n');
@@ -197,4 +200,4 @@ async function buscarFAQ(message) {
   } catch (_) { return []; }
 }
 
-module.exports = { askAI, buscarFAQ, iaDisponible, respuestaInstitucional, EMPRESA, getClient, __setClientParaPruebas };
+module.exports = { askAI, buscarFAQ, iaDisponible, respuestaInstitucional, datosEmpresa, EMPRESA, getClient, __setClientParaPruebas };

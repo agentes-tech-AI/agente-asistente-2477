@@ -87,13 +87,17 @@ async function faq(el, vigente) {
     { nombre: 'answer', etiqueta: 'Respuesta', tipo: 'textarea' },
     { nombre: 'keywords', etiqueta: 'Palabras clave', ayuda: 'Separadas por comas. Ayudan al asistente a reconocer la pregunta.' },
   ];
+  // Dirección y horario: el asistente los toma de estas preguntas (se editan, no se eliminan)
+  const QUE_GUARDA = { ubicacion: 'la dirección', horario: 'el horario de atención' };
+  const camposFija = f => campos.map(c => c.nombre !== 'answer' ? c : { ...c,
+    ayuda: `El asistente responde con este texto cuando le preguntan por ${QUE_GUARDA[f.clave] || 'este dato'}. Escriba solo datos reales.` });
   const recargar = () => faq(el, vigente);
   pintar(el, html`
-    <div class="encabezado"><div><h1>Preguntas frecuentes</h1><p>Respuestas que el asistente puede dar tal cual.</p></div>
+    <div class="encabezado"><div><h1>Preguntas frecuentes</h1><p>Respuestas que el asistente puede dar tal cual. La dirección y el horario que da el asistente salen de las preguntas marcadas «Dato de la empresa».</p></div>
       <div class="acciones"><button type="button" class="btn btn-p" data-nuevo>${icono('mas')}Nueva pregunta</button></div></div>
     <section class="tarjeta">${tabla([['Pregunta y respuesta', '70%'], ['Palabras clave', '30%']],
-      lista.map(f => html`<tr class="fila-enlace" data-id="${f.id}"><td data-label="Pregunta"><b>${f.question}</b><span class="sec">${(f.answer || '').slice(0, 140)}${(f.answer || '').length > 140 ? '…' : ''}</span></td>
-        <td data-label="Palabras clave"><span class="sec">${f.keywords || '—'}</span></td></tr>`), 'No hay preguntas registradas.')}</section>`);
+      lista.map(f => html`<tr class="fila-enlace" data-id="${f.id}"><td data-label="Pregunta"><b>${f.question}</b>${f.clave ? html` <span class="chip teal">Dato de la empresa</span>` : ''}<span class="sec">${(f.answer || '').slice(0, 140)}${(f.answer || '').length > 140 ? '…' : ''}</span></td>
+        <td data-label="Palabras clave"><span class="sec">${(f.keywords || '').split(',').map(k => k.trim()).filter(Boolean).join(', ') || '—'}</span></td></tr>`), 'No hay preguntas registradas.')}</section>`);
   el.querySelector('[data-nuevo]').addEventListener('click', () => formulario({
     titulo: 'Nueva pregunta frecuente', campos,
     alGuardar: async v => { if (!v.question || !v.answer) throw new Error('La pregunta y la respuesta son obligatorias.'); await crear('/faq', v); recargar(); },
@@ -101,10 +105,12 @@ async function faq(el, vigente) {
   el.querySelectorAll('tr[data-id]').forEach(tr => tr.addEventListener('click', () => {
     const f = lista.find(x => String(x.id) === tr.dataset.id);
     formulario({
-      titulo: 'Editar pregunta frecuente', campos, valores: f,
-      alGuardar: async v => { await actualizar('/faq/' + f.id, v); recargar(); },
-      alEliminar: async () => { await borrar('/faq/' + f.id); recargar(); },
-      textoEliminar: `Se eliminará la pregunta «${f.question}».`,
+      titulo: f.clave ? 'Editar dato de la empresa' : 'Editar pregunta frecuente', campos: f.clave ? camposFija(f) : campos, valores: f,
+      alGuardar: async v => { if (!v.question || !v.answer) throw new Error('La pregunta y la respuesta son obligatorias.'); await actualizar('/faq/' + f.id, v); recargar(); },
+      ...(f.clave ? {} : {
+        alEliminar: async () => { await borrar('/faq/' + f.id); recargar(); },
+        textoEliminar: `Se eliminará la pregunta «${f.question}».`,
+      }),
     });
   }));
 }

@@ -325,6 +325,19 @@ describe('Búsqueda global e indicadores', () => {
     assert.ok('total_conversations' in r.cuerpo, 'se conservan los campos anteriores');
   });
 
+  prueba('dirección y horario están en Preguntas frecuentes: van primero, se editan y no se eliminan', async () => {
+    const lista = (await llamar('/faq')).cuerpo;
+    assert.deepEqual(lista.slice(0, 2).map(f => f.clave), ['ubicacion', 'horario']);
+    assert.match(lista[0].answer, /Santiago de Surco, Lima, Perú/);
+    assert.match(lista[1].answer, /lunes a viernes .* emergencias las 24 horas/);
+    const [ubicacion] = lista;
+    assert.equal((await llamar('/faq/' + ubicacion.id, { metodo: 'DELETE' })).status, 400);
+    assert.equal((await llamar('/faq/' + ubicacion.id, { metodo: 'PUT', datos: { ...ubicacion, answer: '  ' } })).status, 400);
+    const r = await llamar('/faq/' + ubicacion.id, { metodo: 'PUT', datos: { ...ubicacion } });
+    assert.equal(r.status, 200);
+    assert.ok((await db.queryOne('SELECT 1 AS hay FROM faq WHERE id=$1', [ubicacion.id])).hay, 'sigue existiendo');
+  });
+
   prueba('la etapa «En revisión» se muestra con tilde', async () => {
     const r = await llamar('/estados');
     assert.equal(r.cuerpo.find(e => e.nombre === 'en_revision').label, 'En revisión');
