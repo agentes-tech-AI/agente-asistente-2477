@@ -1,4 +1,4 @@
-# Panel de administración (`/admin`) — Fase 1 del rediseño
+# Panel de administración (`/admin`)
 
 ## Qué cambió
 
@@ -83,6 +83,7 @@ Guion manual (con datos de prueba):
 | Variable | Valor por defecto | Uso |
 |---|---|---|
 | `PLAZO_CASO_DIAS` | 7 | Días tras los cuales un caso activo se considera fuera de plazo |
+| `SESSION_SECRET` | derivada de `ADMIN_API_KEY` | Firma de las sesiones del panel. Si cambia, todos deben volver a ingresar |
 
 ## Fase 2 — Etapa «Entregado» (cierre del proceso)
 
@@ -123,7 +124,42 @@ Guion manual (con datos de prueba):
   datos, celulares, garantía, entre otros). Cuando estén confirmados, se agregan con otra carga única con
   nombre nuevo.
 
+## Usuarios y acceso con usuario y contraseña
+
+- **Ingreso**: cada persona entra con su **usuario** y **contraseña**. El **administrador principal** entra con
+  el usuario `admin` y, como contraseña, la clave de acceso de siempre (`ADMIN_API_KEY`). Puede cambiar su
+  nombre, usuario y ubicación desde el panel; su contraseña sigue siendo esa clave y no se puede eliminar ni
+  dejar de ser administrador.
+- **Configuración → Usuarios** (solo administradores): crear, editar y eliminar usuarios con nombres,
+  apellidos, usuario, ubicación, rol y contraseña (mínimo 8 caracteres). Al editar, la contraseña vacía no
+  cambia. Un administrador no puede eliminarse a sí mismo.
+- **Roles**: *Usuario* usa todo el panel menos Usuarios; *Administrador* además administra usuarios.
+- **Inicio** saluda por nombre («Buenas noches, Lucía») y el pie del menú muestra nombre, rol y ubicación.
+- **Seguridad**: las contraseñas se guardan cifradas (scrypt con sal). La sesión dura 12 horas, sobrevive a
+  recargar la página y se borra al salir o cerrar la pestaña. Cambiar la contraseña de un usuario, o
+  eliminarlo, cierra sus sesiones abiertas. Tras 5 intentos fallidos en 15 minutos (por IP y usuario) el
+  ingreso se bloquea 5 minutos. La clave compartida por cabecera `x-admin-key` sigue funcionando para
+  integraciones y entra como el administrador principal.
+- API: `POST /api/admin/sesion` (público), `GET /api/admin/yo`, `GET|POST /api/admin/usuarios`,
+  `PUT|DELETE /api/admin/usuarios/:id` (solo administradores) y `GET /api/admin/contadores` (contador del menú).
+
+## Velocidad del panel y del chat
+
+- **Panel**: los archivos se cargan en memoria al arrancar, ya comprimidos (brotli o gzip: de 131 KB a unos
+  37 KB). Se piden con la versión en la ruta (`/static/v/<versión>/…`) y el navegador los guarda un año;
+  al desplegar cambia la versión y se descarga lo nuevo. La página `/admin` anuncia todos los módulos para
+  que se descarguen a la vez. El logo del ingreso bajó de 91 KB a 11 KB. Las respuestas JSON de más de
+  1 KB también se comprimen.
+- **Inicio**: las estadísticas pasaron de unas 20 consultas seguidas a 8 en paralelo, y el ingreso ya no pide
+  las estadísticas completas tres veces (el contador del menú usa `/contadores`). Los catálogos se piden una
+  sola vez aunque varias pantallas los necesiten a la vez.
+- **Chat**: la pausa «escribiendo…» (`TYPING_DELAY_MS`) viene desactivada: cada respuesta llegaba entre 1 y
+  1,7 segundos más tarde sin necesidad. Si en Azure está configurada, conviene ponerla en `0` o quitarla.
+  El límite de mensajes y la sesión del cliente se leen a la vez.
+- `GET /api/admin/ping` incluye `arranque` (hora en que arrancó el servidor): sirve para confirmar que un
+  despliegue ya está en marcha.
+
 ## Pendiente para la fase 2
 
-Usuarios con acceso propio, roles y registro de quién hizo cada cambio; quitar la clave en la URL (`?key=`);
+Registro de quién hizo cada cambio; quitar la clave en la URL (`?key=`);
 responder y tomar conversaciones desde el panel; tablero del laboratorio con tarjetas que se arrastran.

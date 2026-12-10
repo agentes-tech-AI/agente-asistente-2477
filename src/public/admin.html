@@ -11,13 +11,17 @@
 <body>
 
 <!-- Ingreso -->
-<main id="ingreso" class="ingreso">
-  <form class="ingreso-caja" id="form-ingreso" autocomplete="off">
-    <img src="/static/logo.jpg" alt="Recupero 24/7" onerror="this.hidden=true">
+<main id="ingreso" class="ingreso" hidden>
+  <form class="ingreso-caja" id="form-ingreso">
+    <img src="/static/admin/logo-ingreso.jpg" alt="Recupero 24/7" width="180" height="101" onerror="this.hidden=true">
     <h1>Panel de administración</h1>
     <p>Recupero 24/7 · Laboratorio y asistente de WhatsApp</p>
     <div class="campo">
-      <label for="clave">Clave de acceso</label>
+      <label for="usuario">Usuario</label>
+      <input type="text" id="usuario" autocomplete="username" autocapitalize="none" spellcheck="false" required>
+    </div>
+    <div class="campo">
+      <label for="clave">Contraseña</label>
       <input type="password" id="clave" autocomplete="current-password" required>
     </div>
     <button type="submit" class="btn btn-p" style="width:100%">Ingresar</button>
@@ -39,10 +43,11 @@
       <a href="#/configuracion/servicios" data-seccion="configuracion/servicios"><svg class="icono" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3h9l4 4v14H6z"/><path d="M9 12h7M9 16h5"/></svg><span>Servicios y precios</span></a>
       <a href="#/configuracion/faq" data-seccion="configuracion/faq"><svg class="icono" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 1 1 3.5 2.3c-.6.3-1 .9-1 1.6V14M12 17h.01"/></svg><span>Preguntas frecuentes</span></a>
       <a href="#/configuracion/equipo" data-seccion="configuracion/equipo"><svg class="icono" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0M16 4.5a3.5 3.5 0 0 1 0 7M18 14.5a6.5 6.5 0 0 1 3.5 5.5"/></svg><span>Equipo y catálogos</span></a>
+      <a href="#/configuracion/usuarios" data-seccion="configuracion/usuarios" id="menu-usuarios" hidden><svg class="icono" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg><span>Usuarios</span></a>
     </nav>
     <div class="lateral-pie">
-      <span class="avatar" aria-hidden="true">AD</span>
-      <div>Administración<small>Clave compartida</small></div>
+      <span class="avatar" id="pie-avatar" aria-hidden="true"></span>
+      <div><span id="pie-nombre"></span><small id="pie-detalle"></small></div>
       <button type="button" id="btn-salir">Salir</button>
     </div>
   </aside>

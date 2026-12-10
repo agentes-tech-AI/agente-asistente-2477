@@ -3,7 +3,7 @@ const { getRedis } = require('./redisClient');
 
 const MAX_MIN = parseInt(process.env.MAX_MSGS_PER_MINUTE || '4');
 const MAX_DAY = parseInt(process.env.MAX_MSGS_PER_DAY   || '40');
-const DELAY   = parseInt(process.env.TYPING_DELAY_MS    || '800');
+const DELAY   = parseInt(process.env.TYPING_DELAY_MS    || '0');
 
 async function checkLimit(phone) {
   try {
@@ -24,8 +24,8 @@ async function checkLimit(phone) {
   }
 }
 
-// Pausa "escribiendo…" para que el bot no responda de forma instantánea (anti-ban).
-// TYPING_DELAY_MS=0 la desactiva por completo (pruebas automatizadas).
+// Pausa opcional "escribiendo…" antes de cada respuesta. Viene desactivada: con la API oficial de
+// WhatsApp (Twilio) no hace falta y solo hace esperar al cliente. TYPING_DELAY_MS=800 la vuelve a activar.
 function typingDelay(extra = 0) {
   if (DELAY <= 0) return Promise.resolve();
   const ms = DELAY + Math.floor(Math.random() * 400) + extra;

@@ -4,17 +4,22 @@ import { html } from './ui.js';
 
 const cache = { estados: null, pagos: null, tecnicos: null, sintomas: null };
 
-export async function cargarCatalogos(forzar = false) {
+// Si ya hay una carga en curso, quien llama la espera en lugar de pedir todo otra vez
+let enCurso = null;
+export function cargarCatalogos(forzar = false) {
+  if (enCurso && !forzar) return enCurso;
   const pedir = (clave, ruta) => (forzar || !cache[clave]
     ? obtener(ruta).then(r => { cache[clave] = r; }).catch(() => { cache[clave] = cache[clave] || []; })
     : Promise.resolve());
-  await Promise.all([
+  const carga = Promise.all([
     pedir('estados', '/estados'), pedir('pagos', '/pagos'),
     pedir('tecnicos', '/tecnicos'), pedir('sintomas', '/sintomas'),
-  ]);
-  return cache;
+  ]).then(() => cache);
+  enCurso = carga;
+  carga.then(() => { if (enCurso === carga) enCurso = null; });
+  return carga;
 }
-export const olvidarCatalogos = () => { Object.keys(cache).forEach(k => { cache[k] = null; }); };
+export const olvidarCatalogos = () => { enCurso = null; Object.keys(cache).forEach(k => { cache[k] = null; }); };
 
 const porOrden = (a, b) => (a.orden || 0) - (b.orden || 0) || (a.id || 0) - (b.id || 0);
 export const etapas = () => (cache.estados || []).filter(e => e.activo).sort(porOrden);

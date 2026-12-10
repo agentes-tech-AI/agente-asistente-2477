@@ -1,5 +1,5 @@
 // Panel Recupero 24/7 — arranque, ingreso, menú y navegación por rutas (#/…)
-import { ingresar, alExpirarSesion, definirClave, obtener } from './api.js';
+import { ingresar, alExpirarSesion, cerrarSesion, restaurarSesion, diagnostico, obtener, usuarioActual } from './api.js';
 import { aviso, html, pintar } from './ui.js';
 import { cargarCatalogos, olvidarCatalogos } from './catalogos.js';
 import { abrirFormularioCaso } from './formularios.js';
@@ -17,7 +17,7 @@ const RUTAS = [
   { patron: /^\/casos$/, seccion: 'casos', vista: casos },
   { patron: /^\/casos\/([^/]+)$/, seccion: 'casos', vista: caso },
   { patron: /^\/conversaciones(?:\/(.+))?$/, seccion: 'conversaciones', vista: conversaciones },
-  { patron: /^\/configuracion\/(servicios|faq|equipo)$/, seccion: m => 'configuracion/' + m[1], vista: configuracion },
+  { patron: /^\/configuracion\/(servicios|faq|equipo|usuarios)$/, seccion: m => 'configuracion/' + m[1], vista: configuracion },
 ];
 
 const $ = id => document.getElementById(id);
@@ -31,37 +31,63 @@ function estadoIngreso(texto, tipo) {
 
 async function alIngresar(ev) {
   ev.preventDefault();
-  const k = $('clave').value.trim();
-  if (!k) { estadoIngreso('Escriba la clave de acceso.', 'error'); return; }
+  const nombre = $('usuario').value.trim();
+  const clave = $('clave').value;
+  if (!nombre || !clave) { estadoIngreso('Escriba su usuario y su contraseña.', 'error'); return; }
   estadoIngreso('Verificando…', 'info');
   $('ingreso-diag').hidden = true;
+  const boton = ev.submitter || $('form-ingreso').querySelector('button[type=submit]');
+  boton.disabled = true;
   try {
-    await ingresar(k);
+    const u = await ingresar(nombre, clave);
     $('clave').value = '';
     estadoIngreso('', 'info');
-    $('ingreso').hidden = true;
-    $('app').hidden = false;
-    await cargarCatalogos(true);
-    if (!location.hash || location.hash === '#') location.hash = '#/inicio';
-    else mostrarRuta();
-    actualizarContadores();
+    entrar(u);
   } catch (e) {
     estadoIngreso(e.message, 'error');
-    if (e.ping) {
+    $('clave').select();
+    if (e.diagnosticar) {
+      const ping = await diagnostico();
       const d = $('ingreso-diag');
-      d.textContent = `Servidor: disponible · Clave del panel: ${e.ping.hasKey ? 'configurada' : 'no configurada'} · Base de datos: ${e.ping.db ? 'configurada' : 'sin configurar'}`;
+      d.textContent = ping
+        ? `Servidor: disponible · Clave del panel: ${ping.hasKey ? 'configurada' : 'no configurada'} · Base de datos: ${ping.db ? 'configurada' : 'sin configurar'}`
+        : 'Servidor: no responde';
       d.hidden = false;
     }
-  }
+  } finally { boton.disabled = false; }
 }
 
-function salir() {
-  definirClave('');
+// Muestra el panel para el usuario que ingresó. Los catálogos se piden aquí y cada vista los espera
+// (cargarCatalogos reutiliza la petición en curso), así la primera pantalla no espera de más.
+function entrar(u) {
+  pintarUsuario(u);
+  $('ingreso').hidden = true;
+  $('app').hidden = false;
+  cargarCatalogos(true);
+  if (!location.hash || location.hash === '#') location.hash = '#/inicio';
+  else mostrarRuta();
+  actualizarContadores();
+}
+
+function pintarUsuario(u) {
+  const nombre = [u.nombres, u.apellidos].filter(Boolean).join(' ') || u.usuario;
+  const iniciales = ((u.nombres || '')[0] || '') + ((u.apellidos || '')[0] || (u.nombres || '').split(/\s+/)[1]?.[0] || '');
+  $('pie-avatar').textContent = (iniciales || u.usuario.slice(0, 2)).toUpperCase();
+  $('pie-nombre').textContent = nombre;
+  $('pie-detalle').textContent = [u.rol === 'admin' ? 'Administrador' : 'Usuario', u.ubicacion].filter(Boolean).join(' · ');
+  $('menu-usuarios').hidden = u.rol !== 'admin';
+}
+
+// Con «Salir» el siguiente ingreso empieza en Inicio; si la sesión venció, se vuelve a la misma pantalla
+function salir({ conservarRuta = false } = {}) {
+  cerrarSesion();
+  if (!conservarRuta) { history.replaceState(null, '', location.pathname + location.search); $('usuario').value = ''; }
+  document.title = 'Panel · Recupero 24/7';
   olvidarCatalogos();
   $('app').hidden = true;
   $('ingreso').hidden = false;
   $('contenido').innerHTML = '';
-  $('clave').focus();
+  $('usuario').focus();
 }
 
 // ── Navegación ────────────────────────────────────────────
@@ -100,11 +126,10 @@ async function mostrarRuta() {
   }
 }
 
-// Contador de solicitudes sin atender en el menú
+// Contador de solicitudes sin atender en el menú (consulta liviana, no las estadísticas completas)
 async function actualizarContadores() {
   try {
-    const s = await obtener('/stats');
-    const n = (s.indicadores || {}).solicitudes_sin_atender || 0;
+    const n = (await obtener('/contadores')).solicitudes_sin_atender || 0;
     const el = $('cuenta-solicitudes');
     el.textContent = n; el.hidden = !n;
     el.setAttribute('aria-label', `${n} sin atender`);
@@ -115,10 +140,9 @@ async function actualizarContadores() {
 function abrirMenu() { $('app').classList.add('menu-abierto'); $('btn-menu').setAttribute('aria-expanded', 'true'); $('lateral').querySelector('a').focus(); }
 function cerrarMenu() { $('app').classList.remove('menu-abierto'); $('btn-menu').setAttribute('aria-expanded', 'false'); }
 
-document.addEventListener('DOMContentLoaded', () => {
+document.addEventListener('DOMContentLoaded', async () => {
   $('form-ingreso').addEventListener('submit', alIngresar);
-  $('clave').focus();
-  $('btn-salir').addEventListener('click', salir);
+  $('btn-salir').addEventListener('click', () => salir());
   $('btn-menu').addEventListener('click', () => ($('app').classList.contains('menu-abierto') ? cerrarMenu() : abrirMenu()));
   $('app').addEventListener('click', e => { if (e.target === $('app')) cerrarMenu(); });
   $('btn-buscar').addEventListener('click', abrirBuscador);
@@ -126,11 +150,17 @@ document.addEventListener('DOMContentLoaded', () => {
   window.addEventListener('hashchange', mostrarRuta);
   // Las vistas avisan cuando cambian datos que afectan al contador del menú
   document.addEventListener('panel:cambio', actualizarContadores);
+  document.addEventListener('panel:usuario', () => { if (usuarioActual()) pintarUsuario(usuarioActual()); });
   document.addEventListener('keydown', e => {
     if ($('app').hidden) return;
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); abrirBuscador(); }
     if (e.key === 'Escape' && $('app').classList.contains('menu-abierto')) cerrarMenu();
   });
-  alExpirarSesion(() => { if (!$('app').hidden) { salir(); estadoIngreso('La sesión no es válida. Ingrese la clave de nuevo.', 'error'); } });
+  alExpirarSesion(() => { if (!$('app').hidden) { salir({ conservarRuta: true }); estadoIngreso('La sesión venció. Ingrese de nuevo.', 'error'); } });
   window.addEventListener('unhandledrejection', e => { if (e.reason && e.reason.status !== 401) aviso(e.reason.message || 'Error inesperado', 'error'); });
+
+  // Al recargar la página se retoma la sesión, si sigue vigente
+  const u = await restaurarSesion();
+  if (u) entrar(u);
+  else { $('ingreso').hidden = false; $('usuario').focus(); }
 });
