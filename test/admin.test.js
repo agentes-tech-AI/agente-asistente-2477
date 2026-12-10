@@ -338,6 +338,42 @@ describe('Búsqueda global e indicadores', () => {
     assert.ok((await db.queryOne('SELECT 1 AS hay FROM faq WHERE id=$1', [ubicacion.id])).hay, 'sigue existiendo');
   });
 
+  prueba('las preguntas de recuperación de datos se cargan una sola vez y una borrada no vuelve', async () => {
+    const { FAQS_RECUPERACION, CARGA_FAQS_RECUPERACION } = require('../src/data/faqs-recuperacion');
+    const preguntas = FAQS_RECUPERACION.map(f => f.question);
+    const cargadas = async () => (await db.query('SELECT question FROM faq WHERE question = ANY($1)', [preguntas])).length;
+    assert.equal(preguntas.length, 17);
+    assert.equal(new Set(preguntas).size, 17, 'sin preguntas repetidas');
+    assert.equal(await cargadas(), 17, 'se cargaron al arrancar');
+    const lista = (await llamar('/faq')).cuerpo;
+    assert.ok(preguntas.every(p => lista.some(f => f.question === p && !f.clave)), 'el panel las muestra como preguntas normales');
+
+    await db.initSchema();
+    assert.equal(await cargadas(), 17, 'otro arranque no las duplica');
+    await db.execute('DELETE FROM faq WHERE question=$1', [preguntas[0]]);
+    await db.initSchema();
+    assert.equal(await cargadas(), 16, 'una pregunta borrada desde el panel no vuelve');
+
+    // Sin la anotación, la carga se repite pero solo agrega lo que falta
+    await db.execute('DELETE FROM migraciones_datos WHERE nombre=$1', [CARGA_FAQS_RECUPERACION]);
+    await db.initSchema();
+    assert.equal(await cargadas(), 17);
+    assert.equal((await db.query('SELECT 1 FROM faq WHERE question = ANY($1)', [preguntas])).length, 17, 'sin duplicados');
+  });
+
+  prueba('las palabras clave de las preguntas nuevas no atrapan mensajes ajenos', async () => {
+    const { buscarFAQ } = require('../src/services/aiService');
+    const primera = async texto => ((await buscarFAQ(texto))[0] || {}).question || null;
+    assert.equal(await primera('mi disco externo hace un ruido raro, como clic'), 'Mi disco hace ruido (clic, raspa o pita), ¿qué hago?');
+    assert.equal(await primera('se me mojó el celular'), 'Se mojó mi celular o laptop, ¿qué hago?');
+    assert.equal(await primera('¿el diagnóstico es gratis?'), '¿El diagnóstico tiene costo?');
+    assert.equal(await primera('olvidé el código de mi iphone'), 'Olvidé el código de mi celular, ¿pueden sacar mis fotos?');
+    assert.equal(await primera('¿por qué mi caso está en espera de repuestos?'), '¿Por qué mi caso está en espera de repuestos?');
+    assert.equal(await primera('¿qué debo llevar?'), '¿Qué debo llevar con mi equipo?');
+    assert.notEqual(await primera('olvidé mi número de caso'), 'Olvidé el código de mi celular, ¿pueden sacar mis fotos?');
+    assert.notEqual(await primera('quiero programar una cita'), '¿Puedo usar un programa gratuito de recuperación?');
+  });
+
   prueba('la etapa «En revisión» se muestra con tilde', async () => {
     const r = await llamar('/estados');
     assert.equal(r.cuerpo.find(e => e.nombre === 'en_revision').label, 'En revisión');
