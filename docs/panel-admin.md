@@ -159,6 +159,17 @@ Guion manual (con datos de prueba):
 - `GET /api/admin/ping` incluye `arranque` (hora en que arrancó el servidor): sirve para confirmar que un
   despliegue ya está en marcha.
 
+## Colores corporativos, ícono y título
+
+- La paleta de la empresa está al inicio de `src/public/admin/admin.css`: marino `#0D172B`, turquesa
+  `#01B0C0`, cian `#17E1F3` y verde `#5FCCA2`, y el degradado del logo (turquesa → cian → verde).
+- El turquesa de la marca no se lee bien como texto sobre blanco, así que se usa de fondo (botón principal,
+  etapas completadas) con texto marino. Enlaces, pestañas y foco usan un turquesa más oscuro (`#017D88`).
+  Todos los textos cumplen un contraste de al menos 4,5 a 1.
+- El ícono de la pestaña es el mismo de recuperotusdatos.com (los dos aros), en `src/public/admin/icono-32.png`,
+  `icono-192.png` e `icono-180.png` (este último para iPhone).
+- La pestaña del navegador dice siempre «Panel Admin, laboratorio 24/7».
+
 ## Pendiente para la fase 2
 
 Registro de quién hizo cada cambio; quitar la clave en la URL (`?key=`);

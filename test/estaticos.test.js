@@ -55,6 +55,19 @@ test('la página del panel usa rutas con versión, anuncia todos sus módulos y 
   for (const m of modulosDelPanel()) assert.ok(pagina.includes(`<link rel="modulepreload" href="/static/v/${est.version}/${m}">`), m);
 });
 
+test('la pestaña del navegador muestra el título del panel y el ícono de la empresa', async () => {
+  const pagina = (await pedir('/admin')).cuerpo.toString();
+  assert.ok(pagina.includes('<title>Panel Admin, laboratorio 24/7</title>'));
+  const iconos = [...pagina.matchAll(/<link rel="(?:icon|apple-touch-icon)" href="([^"]+)"/g)].map(x => x[1]);
+  assert.equal(iconos.length, 3, 'ícono de 32 px, de 192 px y para iPhone');
+  for (const ruta of iconos) {
+    const r = await pedir(ruta);
+    assert.equal(r.status, 200, ruta);
+    assert.match(r.h['content-type'], /image\/png/, ruta);
+    assert.ok(r.cuerpo.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])), `${ruta} es un PNG`);
+  }
+});
+
 test('los archivos con versión llegan comprimidos y se guardan un año', async () => {
   const original = leer('admin/js/vistas/configuracion.js');
   const ruta = `/static/v/${est.version}/admin/js/vistas/configuracion.js`;

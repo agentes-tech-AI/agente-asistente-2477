@@ -20,6 +20,8 @@ const RUTAS = [
   { patron: /^\/configuracion\/(servicios|faq|equipo|usuarios)$/, seccion: m => 'configuracion/' + m[1], vista: configuracion },
 ];
 
+// Título fijo de la pestaña del navegador, en todas las pantallas
+const TITULO = 'Panel Admin, laboratorio 24/7';
 const $ = id => document.getElementById(id);
 let navegacion = 0;
 
@@ -82,7 +84,7 @@ function pintarUsuario(u) {
 function salir({ conservarRuta = false } = {}) {
   cerrarSesion();
   if (!conservarRuta) { history.replaceState(null, '', location.pathname + location.search); $('usuario').value = ''; }
-  document.title = 'Panel · Recupero 24/7';
+  document.title = TITULO;
   olvidarCatalogos();
   $('app').hidden = true;
   $('ingreso').hidden = false;
@@ -115,7 +117,7 @@ async function mostrarRuta() {
     await r.vista.mostrar(contenedor, { m, params, vigente: () => id === navegacion });
     if (id !== navegacion) return;
     const titulo = contenedor.querySelector('h1');
-    document.title = (titulo ? titulo.textContent + ' · ' : '') + 'Recupero 24/7';
+    document.title = TITULO;
     if (titulo) { titulo.tabIndex = -1; titulo.focus({ preventScroll: true }); }
     window.scrollTo(0, 0);
   } catch (e) {
