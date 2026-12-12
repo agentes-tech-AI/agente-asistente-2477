@@ -120,8 +120,13 @@ Guion manual (con datos de prueba):
   pregunta que ya exista con el mismo texto.
 - Sus palabras clave evitan términos generales que atraparían otros mensajes (por ejemplo, «olvide» sola
   atraparía «olvidé mi número de caso»).
-- Las otras 27 preguntas de la propuesta esperan datos de la empresa (forma de pago, comprobantes, entrega de
-  datos, celulares, garantía, entre otros). Cuando estén confirmados, se agregan con otra carga única con
+- **Pagos y cobro** (`src/data/faqs-pagos.js`, confirmado por la empresa en diciembre de 2026): Yape, Plin y
+  transferencia (no efectivo ni tarjeta); se paga al recoger, con los datos ya recuperados y sin adelanto; si
+  no se recupera, no se paga. Una carga única reemplazó las dos respuestas iniciales que afirmaban esto sin
+  confirmar: «¿Qué formas de pago aceptan?» y «¿Tienen garantía de recuperación?», que pasó a llamarse
+  «¿Cobran si no recuperan mis datos?». La IA presenta los precios como «desde» y no garantiza la recuperación.
+- Las otras preguntas de la propuesta esperan datos de la empresa (comprobantes, entrega de datos, celulares,
+  garantía tras la entrega, entre otros). Cuando estén confirmados, se agregan con otra carga única con
   nombre nuevo.
 
 ## Usuarios y acceso con usuario y contraseña

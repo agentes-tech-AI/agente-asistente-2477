@@ -589,7 +589,7 @@ describe('Datos de la empresa: sin inventar', () => {
     iaSimulada({ clasificar: () => ({ intencion: 'consulta' }), responder: () => 'Sí, tenemos garantía. Llame al (01) 445-7788 para más detalles.' });
     const r = await chat(A)('¿tienen garantía de recuperación?');
     assert.doesNotMatch(r, /445/);
-    assert.match(r, /Solo se cobra si se logra recuperar/);
+    assert.match(r, /solo paga si logramos recuperar/);
   });
 
   prueba('acepta el distrito que menciona el propio cliente', async () => {

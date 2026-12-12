@@ -271,6 +271,7 @@ async function seedData() {
   await seedFaqs();
   await seedFaqsEmpresa();
   await seedFaqsRecuperacion();
+  await seedFaqsPagos();
   await seedAdministrador();
 }
 
@@ -318,6 +319,20 @@ async function seedFaqsRecuperacion() {
   });
 }
 
+// Pagos y cobro (src/data/faqs-pagos.js): reemplaza una sola vez las respuestas iniciales, que afirmaban datos
+// sin confirmar. Si alguna ya no existe, la agrega. Después se editan desde el panel y no se vuelven a tocar.
+async function seedFaqsPagos() {
+  const { FAQS_PAGOS, CARGA_FAQS_PAGOS } = require('./faqs-pagos');
+  await aplicarUnaVez(CARGA_FAQS_PAGOS, async cliente => {
+    for (const f of FAQS_PAGOS) {
+      const { rowCount } = await cliente.query(
+        'UPDATE faq SET question=$2, answer=$3, keywords=$4 WHERE clave IS NULL AND lower(question) IN (lower($1), lower($2))',
+        [f.anterior, f.question, f.answer, f.keywords]);
+      if (!rowCount) await cliente.query('INSERT INTO faq (question,answer,keywords) VALUES ($1,$2,$3)', [f.question, f.answer, f.keywords]);
+    }
+  });
+}
+
 // Dirección y horario como preguntas frecuentes: se crean si faltan y luego se editan desde el panel
 async function seedFaqsEmpresa() {
   const { FAQ_EMPRESA } = require('../config/empresa');
@@ -359,9 +374,6 @@ async function seedFaqs() {
   console.log('[DB] Insertando FAQs iniciales...');
 
   const faqs = [
-    ['¿Tienen garantía de recuperación?',
-     'En Recupero Tus Datos ofrecemos diagnóstico gratuito. Solo se cobra si se logra recuperar la información. Si no recuperamos sus datos, no paga nada. 💯',
-     'garantia,cobro,pago,precio,gratis,costo'],
     ['¿Cómo envío mi dispositivo?',
      'Puede traer su dispositivo a nuestras instalaciones o enviarlo por courier con embalaje seguro. Le proporcionamos las instrucciones necesarias. Visítenos en recuperotusdatos.com',
      'envio,courier,traer,oficina,llevar,como,donde'],
@@ -374,9 +386,8 @@ async function seedFaqs() {
     ['¿Trabajan con discos de Mac?',
      'Sí, trabajamos con todos los sistemas de archivos: Mac (HFS+, APFS), Windows (NTFS, FAT32) y Linux (ext4). También con SSD propietarios de MacBook.',
      'mac,apple,macbook,hfs,apfs,imac'],
-    ['¿Qué formas de pago aceptan?',
-     'Aceptamos efectivo, transferencia bancaria (BCP, Interbank, BBVA), tarjeta de crédito/débito, Yape y Plin. 💳',
-     'pago,tarjeta,efectivo,yape,plin,transferencia,banco'],
+    // Pagos y cobro: los textos confirmados por la empresa (src/data/faqs-pagos.js)
+    ...require('./faqs-pagos').FAQS_PAGOS.map(f => [f.question, f.answer, f.keywords]),
   ];
 
   for (const f of faqs) {

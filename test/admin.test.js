@@ -374,6 +374,42 @@ describe('Búsqueda global e indicadores', () => {
     assert.notEqual(await primera('quiero programar una cita'), '¿Puedo usar un programa gratuito de recuperación?');
   });
 
+  prueba('las preguntas de pagos y cobro reemplazan a las iniciales una sola vez', async () => {
+    const { FAQS_PAGOS, CARGA_FAQS_PAGOS } = require('../src/data/faqs-pagos');
+    const [pago, cobro] = FAQS_PAGOS;
+    const respuesta = async q => (await db.queryOne('SELECT answer FROM faq WHERE question=$1', [q]))?.answer;
+    const cuantas = async q => (await db.query('SELECT 1 FROM faq WHERE lower(question)=lower($1)', [q])).length;
+    // Una base que todavía tiene las respuestas iniciales sin confirmar
+    await db.execute('DELETE FROM faq WHERE question = ANY($1)', [[pago.question, cobro.question, cobro.anterior]]);
+    await db.execute(`INSERT INTO faq (question,answer,keywords) VALUES ($1,'Aceptamos efectivo y tarjeta.','pago'),($2,'Si no recuperamos, no paga nada.','garantia')`,
+      [pago.anterior, cobro.anterior]);
+    await db.execute('DELETE FROM migraciones_datos WHERE nombre=$1', [CARGA_FAQS_PAGOS]);
+    await db.initSchema();
+    assert.match(await respuesta(pago.question), /Yape, Plin y transferencia/);
+    assert.match(await respuesta(pago.question), /no pedimos adelanto/);
+    assert.equal(await cuantas(cobro.anterior), 0, 'la pregunta de garantía cambió de título');
+    assert.match(await respuesta(cobro.question), /no paga nada/);
+    assert.equal(await cuantas(pago.question), 1, 'sin duplicados');
+
+    // Lo que el equipo edite después en el panel no se vuelve a pisar
+    // (se restaura al final: en CI la base se comparte con las pruebas de conversación)
+    await db.execute("UPDATE faq SET answer='Texto editado en el panel' WHERE question=$1", [pago.question]);
+    try {
+      await db.initSchema();
+      assert.equal(await respuesta(pago.question), 'Texto editado en el panel');
+    } finally {
+      await db.execute('UPDATE faq SET answer=$2 WHERE question=$1', [pago.question, pago.answer]);
+    }
+
+    // Las palabras clave: pagos sí, una tarjeta de memoria no
+    const { buscarFAQ } = require('../src/services/aiService');
+    const primera = async texto => ((await buscarFAQ(texto))[0] || {}).question || null;
+    assert.equal(await primera('¿puedo pagar con yape?'), pago.question);
+    assert.equal(await primera('¿hay que dejar un adelanto?'), pago.question);
+    assert.equal(await primera('¿me cobran si no recuperan nada?'), cobro.question);
+    assert.notEqual(await primera('recuperan una tarjeta de memoria de cámara?'), pago.question);
+  });
+
   prueba('la etapa «En revisión» se muestra con tilde', async () => {
     const r = await llamar('/estados');
     assert.equal(r.cuerpo.find(e => e.nombre === 'en_revision').label, 'En revisión');
