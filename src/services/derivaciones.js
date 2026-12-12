@@ -13,6 +13,7 @@ const { idCliente } = require('./privacidad');
 const MOTIVOS = {
   especialista: 'pidió hablar con un especialista',
   limite:       'escribió muchos mensajes hoy y espera respuesta',
+  falla:        'no recibió respuesta por una falla técnica',
 };
 
 const minutosEntreAvisos = () => Math.max(1, parseInt(process.env.ESPERA_AVISO_MINUTOS || '30', 10) || 30);

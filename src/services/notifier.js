@@ -151,4 +151,43 @@ async function avisarEquipo(texto) {
   return { ok: enviados > 0, enviados };
 }
 
-module.exports = { notificarCaso, enviarWhatsApp, destinoWhatsApp, avisarEquipo };
+// Respuesta del asistente a un mensaje del cliente (texto libre: es dentro de la ventana de 24 h).
+// `from` es el número que recibió el mensaje (To del webhook). No se guarda en Conversaciones: el asistente
+// ya la guardó al escribirla. Lanza el error de Twilio para que la cola decida si reintenta.
+async function responderWhatsApp(to, body, from) {
+  const origen = from || process.env.TWILIO_WHATSAPP_NUMBER;
+  if (!origen) throw new Error('TWILIO_WHATSAPP_NUMBER no configurado');
+  if (process.env.NOTIFICACIONES_DRY_RUN === '1') {
+    console.log(`[RESPUESTA] (simulada) → ${idCliente(to)}`);
+    return { sid: 'dry-run' };
+  }
+  return getClient().messages.create({ from: origen, to, body });
+}
+
+// «Escribiendo…» mientras se prepara la respuesta: Twilio (beta pública) lo muestra hasta que llega la
+// respuesta o por 25 s, y marca el mensaje como leído. No se muestra si la conversación espera a una
+// persona (el asistente no va a responder). Si Twilio lo rechaza, se deja de pedir por 10 minutos;
+// nunca bloquea la respuesta. INDICADOR_ESCRIBIENDO=0 lo desactiva.
+let escribiendoPausadoHasta = 0;
+async function indicarEscribiendo(phone, messageSid) {
+  if (process.env.INDICADOR_ESCRIBIENDO === '0' || !/^(SM|MM)[0-9a-f]{32}$/i.test(messageSid || '')) return false;
+  if (Date.now() < escribiendoPausadoHasta) return false;
+  const conv = await queryOne('SELECT state FROM conversations WHERE phone=$1', [phone]).catch(() => null);
+  if (conv && conv.state === 'waiting') return false;
+  if (process.env.NOTIFICACIONES_DRY_RUN === '1') {
+    console.log(`[ESCRIBIENDO] (simulado) → ${idCliente(phone)}`);
+    return true;
+  }
+  try {
+    const indicador = getClient().messaging.v2.typingIndicator;
+    if (!indicador) return false;
+    await indicador.create({ channel: 'whatsapp', messageId: messageSid });
+    return true;
+  } catch (err) {
+    escribiendoPausadoHasta = Date.now() + 10 * 60000;
+    console.warn('[ESCRIBIENDO] Twilio no lo aceptó; se pausa 10 minutos:', err.message);
+    return false;
+  }
+}
+
+module.exports = { notificarCaso, enviarWhatsApp, destinoWhatsApp, avisarEquipo, responderWhatsApp, indicarEscribiendo };

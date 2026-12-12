@@ -62,7 +62,8 @@ router.get('/ping', async function(req, res) {
     ? await Promise.race([getRedis().ping().then(r => r === 'PONG').catch(() => false), new Promise(ok => setTimeout(() => ok(false), 1500))])
     : null;
   const extra = redis === false ? { redis_error: ultimoErrorRedis() || 'SIN_RESPUESTA' } : {};
-  res.json({ ok:true, time:new Date().toISOString(), arranque:ARRANQUE, hasKey:!!process.env.ADMIN_API_KEY, db:!!process.env.PGHOST, redis, ...extra });
+  res.json({ ok:true, time:new Date().toISOString(), arranque:ARRANQUE, hasKey:!!process.env.ADMIN_API_KEY, db:!!process.env.PGHOST, redis,
+    asincrono: process.env.PROCESAMIENTO_ASINCRONO !== '0', ...extra });
 });
 
 // ── Usuarios y sesiones ───────────────────────────────────

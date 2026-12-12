@@ -1,19 +1,19 @@
 // src/index.js — Recupero 24/7 · Azure App Service
 // dotenv primero (en local) y luego Application Insights, antes de cualquier otro import
 require('dotenv').config();
-const { initApplicationInsights, trackEvent, trackException } = require('./config/azure');
+const { initApplicationInsights, trackException } = require('./config/azure');
 initApplicationInsights();
 
 const express     = require('express');
-const twilio      = require('twilio');
 const path        = require('path');
 const { initSchema }    = require('./data/database');
 const { handleMessage } = require('./handlers/messageHandler');
 const adminRoutes       = require('./routes/admin');
 const { crearEstaticos, comprimirJson } = require('./routes/estaticos');
 const { cabecerasSeguridad, cspPanel } = require('./routes/seguridad');
-const { validarFirmaTwilio } = require('./services/firmaTwilio');
-const { idCliente } = require('./services/privacidad');
+const { crearWebhook } = require('./routes/webhook');
+const { crearCola, avisoDeFalla } = require('./services/colaMensajes');
+const { responderWhatsApp, indicarEscribiendo } = require('./services/notifier');
 
 const app  = express();
 const PORT = process.env.PORT || process.env.WEBSITES_PORT || 8080;
@@ -38,35 +38,16 @@ app.get(['/admin', '/ADMIN', '/Admin'], cspPanel, estaticos.paginaAdmin);
 // ── Estado interno ────────────────────────────────────────
 const appState = { dbReady: false };
 
-// ── Validar firma Twilio ───────────────────────────────────
-// En services/firmaTwilio.js: en Azure se valida siempre, aunque falte NODE_ENV=production
-
 // ── WEBHOOK PRINCIPAL ─────────────────────────────────────
-app.post('/webhook', validarFirmaTwilio, async (req, res) => {
-  const twiml = new twilio.twiml.MessagingResponse();
-  const phone = req.body.From || '';
-  const text  = req.body.Body || '';
-  const externalUserId   = req.body.ExternalUserId || null;
-  const profileName      = req.body.ProfileName || null;
-
-  const cliente = idCliente(phone);   // en los registros no va el número ni el texto del cliente
-  try {
-    console.log(`[IN]  ${cliente} (${text.length} caracteres)`);
-    const reply = await handleMessage(phone, text, { profileName, externalUserId });
-    if (reply) {
-      twiml.message(reply);
-      console.log(`[OUT] ${cliente}`);
-      trackEvent('MensajeEnviado', { cliente });
-    }
-  } catch (err) {
-    trackException(err, { cliente });
-    console.error('[ERROR] webhook:', err.message);
-    twiml.message('😅 Problema técnico. Escribe *menú* para continuar.');
-  }
-
-  res.writeHead(200, { 'Content-Type': 'text/xml' });
-  res.end(twiml.toString());
+// Firma de Twilio validada en services/firmaTwilio.js (en Azure siempre). El mensaje se confirma a Twilio
+// al instante y se responde después desde la cola (services/colaMensajes.js, routes/webhook.js).
+const cola = crearCola({
+  procesar:    handleMessage,
+  enviar:      responderWhatsApp,
+  escribiendo: indicarEscribiendo,
+  alFallar:    avisoDeFalla(responderWhatsApp),
 });
+app.use(crearWebhook({ handleMessage, cola }));
 
 // ── Health check ──────────────────────────────────────────
 app.get('/', (_, res) => res.json({ status: 'ok', agent: 'Recupero 24/7' }));
@@ -96,6 +77,7 @@ async function start() {
       await initSchema();
       appState.dbReady = true;
       console.log('[DB] ✓ Base de datos lista');
+      cola.iniciar();   // retoma los mensajes que quedaron sin responder (reinicio, despliegue)
     } catch (err) {
       trackException(err, { phase: 'db-init' });
       console.error('[DB] ✗ Error:', err.message);

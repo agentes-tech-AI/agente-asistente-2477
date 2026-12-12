@@ -48,12 +48,17 @@ async function handleMessage(phone, incomingText, meta = {}) {
   // El límite de mensajes y la sesión se leen a la vez (el primer mensaje de un número nunca está limitado)
   const [limit, session] = await Promise.all([checkLimit(phone), getSession(phone)]);
   const text    = (incomingText || '').trim();
+  // Varios mensajes seguidos llegan como un solo turno (services/colaMensajes.js): `text` los une y
+  // `meta.mensajes` trae cada uno, que se guarda por separado
+  const entrantes = Array.isArray(meta.mensajes) && meta.mensajes.length
+    ? meta.mensajes.map(m => String(m || '').trim()) : [text];
 
   // Todo mensaje queda guardado, aunque supere el límite: el equipo lo ve en Conversaciones
-  await logMessage(phone, 'in', text);
+  for (const m of entrantes) await logMessage(phone, 'in', m);
   if (!limit.allowed) return responderLimite(phone, limit.reason, session);
 
   session.recibidoEn = recibidoEn;   // solo en memoria: para el tiempo máximo de respuesta
+  session.entrantes  = entrantes;    // solo en memoria: para no repetirlos en el historial que ve la IA
 
   // Con "nombres de usuario" de WhatsApp el remitente llega como BSUID (whatsapp:PE.123…)
   // y no como teléfono; en ese caso el celular de contacto se pide en el registro.
@@ -69,7 +74,7 @@ async function handleMessage(phone, incomingText, meta = {}) {
   const nl = await nlu.interpretar(text, {
     estado: session.state,
     paso:   session.context?.step,
-    obtenerHistorial: () => historialPrevio(phone, text, 6),
+    obtenerHistorial: () => historialPrevio(phone, session, 6),
   });
   console.log(`[NLU] ${idCliente(phone)}: ${nl.intencion} (${nl.fuente}) en ${session.state || '-'}`);
   trackEvent('IntencionDetectada', { intencion: nl.intencion, fuente: nl.fuente, estado: session.state || '' });
@@ -167,9 +172,11 @@ function datosDeRegistro(text, nl, session, estado) {
   const e = nl.entidades;
   let nombre = e.nombre || null;
   // En el paso del nombre, un mensaje que solo contiene un nombre ("ana pérez") se toma como tal.
-  // En el primer mensaje de la conversación no: todavía no se le ha pedido.
-  if (!nombre && estado === 'welcome' && !session.nueva && ['otro', 'datos'].includes(nl.intencion) && nlu.esNombrePlausible(text)) {
-    nombre = nlu.formatearNombre(text);
+  // En el primer mensaje de la conversación no: todavía no se le ha pedido. Si el mensaje trae varias
+  // líneas (el nombre en una y el correo en otra), se busca el nombre línea por línea.
+  if (!nombre && estado === 'welcome' && !session.nueva && ['otro', 'datos'].includes(nl.intencion)) {
+    const linea = text.split('\n').map(l => l.trim()).find(l => nlu.esNombrePlausible(l));
+    if (linea) nombre = nlu.formatearNombre(linea);
   }
   let celular = e.celular || null;
   if (!celular && estado === 'welcome_phone') celular = nlu.normalizarCelular(text);
@@ -486,7 +493,7 @@ const presupuestoMs  = () => parseInt(process.env.RESPUESTA_MAX_MS || '12000', 1
 const tiempoRestante = session => presupuestoMs() - (Date.now() - (session.recibidoEn || Date.now()));
 
 async function responderTexto(phone, text, session) {
-  const history = await historialPrevio(phone, text, 9);
+  const history = await historialPrevio(phone, session, 9);
   const ia = await askAI(text, history, { nombre: session.name, tiempoMaxMs: tiempoRestante(session) });
   if (ia) return ia;
   // Sin IA (o con una respuesta descartada por datos inventados): ubicación y horario oficiales
@@ -963,7 +970,7 @@ async function textoDatosCasos(casos) {
 async function responderSobreCasos(phone, text, session, casosDelCliente) {
   const casos = (casosDelCliente || []).slice(0, 5);
   if (!casos.length || !iaDisponible()) return null;
-  const history   = await historialPrevio(phone, text, 6);
+  const history   = await historialPrevio(phone, session, 6);
   const respuesta = await askAI(text, history, {
     nombre: session.name, tiempoMaxMs: tiempoRestante(session), casos: await textoDatosCasos(casos),
   });
@@ -1045,11 +1052,16 @@ function telefonoDeWhatsApp(from) {
   return m ? m[1] : null;
 }
 
-// Mensajes anteriores al actual (para dar contexto a la IA)
-async function historialPrevio(phone, text, n) {
-  let h = await getHistory(phone, n + 1);
-  const ultimo = h[h.length - 1];
-  if (ultimo && ultimo.direction === 'in' && ultimo.body === text) h = h.slice(0, -1);
+// Mensajes anteriores al turno (para dar contexto a la IA): sin los que se están respondiendo, que la IA
+// ya recibe como mensaje actual
+async function historialPrevio(phone, session, n) {
+  const entrantes = session.entrantes || [];
+  let h = await getHistory(phone, n + entrantes.length);
+  for (let i = entrantes.length - 1; i >= 0 && h.length; i--) {
+    const ultimo = h[h.length - 1];
+    if (ultimo.direction !== 'in' || ultimo.body !== entrantes[i].substring(0, 4000)) break;
+    h = h.slice(0, -1);
+  }
   return h.slice(-n);
 }
 
