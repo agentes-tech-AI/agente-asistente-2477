@@ -632,7 +632,8 @@ async function textoServiciosConsulta(text, nl) {
 async function mostrarDetalle(phone, s, session) {
   await typingDelay(200);
   return enviar(phone,
-    `*${s.name}*\n\n📄 ${s.description}\n💰 Precio desde: ${precioTexto(s)}\n⏱ Tiempo: ${s.turnaround}\n\n` +
+    `*${s.name}*\n\n📄 ${s.description}\n💰 Precio desde: ${precioTexto(s)}\n⏱ Tiempo: ${s.turnaround}\n` +
+    `_El precio final se confirma con el diagnóstico gratuito._\n\n` +
     `1️⃣ Solicitar cotización\n2️⃣ Ver otros servicios\n3️⃣ Volver al menú\n\n_También puede escribirme lo que necesita._`,
     'service_detail', { ...ctxBase(session), service_code: s.code });
 }
@@ -814,7 +815,8 @@ async function registrarCotizacion(phone, session, c, prefijo = '') {
     `📱 Dispositivo: ${c.dispositivo}\n` +
     `🔧 Problema: ${c.sintoma}\n` +
     `⚡ Urgencia: ${urg}\n\n` +
-    `Un especialista de *Recupero 24/7* se comunicará con usted a la brevedad.\n\n` +
+    `Un especialista de *Recupero 24/7* se comunicará con usted a la brevedad. El diagnóstico es gratuito: ` +
+    `el precio final se confirma después de revisar su equipo, antes de que usted apruebe, y solo paga si recuperamos su información.\n\n` +
     `${await lineaHorario()}\n🌐 ${SITE_URL}`
   );
 }
