@@ -10,8 +10,11 @@ const { getSession, updateSession, logMessage, getHistory } = require('../servic
 const { askAI, buscarFAQ, iaDisponible, respuestaInstitucional, datosEmpresa } = require('../services/aiService');
 const nlu                  = require('../services/nlu');
 const { norm, contarPalabras } = require('../services/texto');
-const { checkLimit, typingDelay } = require('../services/rateLimiter');
+const { checkLimit, typingDelay, primerAvisoDeLimite } = require('../services/rateLimiter');
 const { trackEvent }       = require('../config/azure');
+const { idCliente }        = require('../services/privacidad');
+const { registrarDerivacion, puedeAvisarEspera, derivadoHacePoco } = require('../services/derivaciones');
+const { EMPRESA }          = require('../config/empresa');
 const { labelEstadoCaso, labelEstadoPago } = require('../services/estados');
 const { destinoWhatsApp }  = require('../services/notifier');
 
@@ -44,12 +47,13 @@ async function handleMessage(phone, incomingText, meta = {}) {
   const recibidoEn = Date.now();
   // El límite de mensajes y la sesión se leen a la vez (el primer mensaje de un número nunca está limitado)
   const [limit, session] = await Promise.all([checkLimit(phone), getSession(phone)]);
-  if (!limit.allowed) { console.log(`[RATE-LIMIT] ${phone}`); return null; }
-
   const text    = (incomingText || '').trim();
-  session.recibidoEn = recibidoEn;   // solo en memoria: para el tiempo máximo de respuesta
 
+  // Todo mensaje queda guardado, aunque supere el límite: el equipo lo ve en Conversaciones
   await logMessage(phone, 'in', text);
+  if (!limit.allowed) return responderLimite(phone, limit.reason, session);
+
+  session.recibidoEn = recibidoEn;   // solo en memoria: para el tiempo máximo de respuesta
 
   // Con "nombres de usuario" de WhatsApp el remitente llega como BSUID (whatsapp:PE.123…)
   // y no como teléfono; en ese caso el celular de contacto se pide en el registro.
@@ -67,11 +71,26 @@ async function handleMessage(phone, incomingText, meta = {}) {
     paso:   session.context?.step,
     obtenerHistorial: () => historialPrevio(phone, text, 6),
   });
-  console.log(`[NLU] ${phone}: ${nl.intencion} (${nl.fuente}) en ${session.state || '-'}`);
+  console.log(`[NLU] ${idCliente(phone)}: ${nl.intencion} (${nl.fuente}) en ${session.state || '-'}`);
   trackEvent('IntencionDetectada', { intencion: nl.intencion, fuente: nl.fuente, estado: session.state || '' });
 
   if (!(session.name && session.email)) return flujoRegistro(phone, text, nl, session, profileName);
   return flujoCliente(phone, text, nl, session);
+}
+
+// El cliente superó el límite de mensajes: el mensaje ya quedó guardado. Se le avisa una vez por
+// ventana; si es el límite del día, además pasa a la lista de pendientes del equipo.
+async function responderLimite(phone, motivo, session) {
+  console.log(`[LIMITE] ${idCliente(phone)} (${motivo === 'day' ? 'día' : 'minuto'})`);
+  trackEvent('MensajeLimitado', { cliente: idCliente(phone), motivo });
+  if (motivo === 'day') {
+    await registrarDerivacion(phone, 'limite', { nombre: session.name, ticket: ticketDe(session) })
+      .catch(e => console.error('[DERIVACION] Error:', e.message));
+  }
+  if (!(await primerAvisoDeLimite(phone, motivo))) return null;
+  return logAndReturn(phone, motivo === 'day'
+    ? `Recibimos todos sus mensajes 🙏. Un especialista de *Recupero 24/7* revisará la conversación y le responderá. Si es urgente, escríbanos a ${EMPRESA.correo}.`
+    : 'Recibimos sus mensajes 🙏. Para atenderle bien, espere un momento y envíenos su consulta en un solo mensaje.');
 }
 
 // ═══ Registro: nombre → correo → celular (si WhatsApp lo oculta) → confirmación ═══
@@ -318,7 +337,7 @@ async function completarRegistro(phone, session, ctx) {
     contact_phone: contactPhone || null,
   });
 
-  trackEvent('NuevoCliente', { phone, name, ticketNumber });
+  trackEvent('NuevoCliente', { cliente: idCliente(phone), ticketNumber });
   await typingDelay(500);
 
   const encabezado =
@@ -369,6 +388,9 @@ async function flujoCliente(phone, text, nl, session) {
   // Lo que vale en cualquier paso
   switch (nl.intencion) {
     case 'saludo':
+      // En espera de un especialista, «hola» suele ser «¿hay alguien?»: lo atiende handleWaiting
+      if (estado === 'waiting') break;
+      // falls through
     case 'menu':
       // Número oculto y sin celular de contacto: pedirlo una vez (se puede omitir)
       if (!session.contact_phone && !session.context?.skip_phone) return pedirCelularRegistrado(phone, session);
@@ -478,10 +500,10 @@ async function responderConsulta(phone, text, session, nuevoEstado) {
   await typingDelay(500);
   const respuesta = await responderTexto(phone, text, session);
   if (respuesta) {
-    trackEvent('QARespondido', { phone });
+    trackEvent('QARespondido', { cliente: idCliente(phone) });
     return enviar(phone, respuesta, nuevoEstado);
   }
-  trackEvent('MensajeNoEntendido', { phone, estado: session.state || '' });
+  trackEvent('MensajeNoEntendido', { cliente: idCliente(phone), estado: session.state || '' });
   return enviar(phone,
     `Disculpe, *${session.name || 'estimado cliente'}*, no logré entender su mensaje 🙏. Puede escribirme, por ejemplo:\n\n${EJEMPLOS}\n\nO escriba *menú* para ver las opciones.`,
     nuevoEstado);
@@ -497,13 +519,18 @@ async function cortesia(phone, session, intencion, estado) {
 }
 
 async function derivarEspecialista(phone, session, prefijo = '') {
+  // Ya espera a un especialista y se le avisó hace poco: el mensaje queda guardado, sin repetir el aviso
+  if (session.state === 'waiting' && await derivadoHacePoco(phone)) return null;
   const name   = session.name || 'cliente';
   const ticket = ticketDe(session);
   await typingDelay();
-  trackEvent('SolicitudEspecialista', { phone });
+  trackEvent('SolicitudEspecialista', { cliente: idCliente(phone) });
+  // Aviso al equipo: Inicio del panel y, si está configurado, WhatsApp. Si falla, igual se responde.
+  await registrarDerivacion(phone, 'especialista', { nombre: session.name, ticket })
+    .catch(e => console.error('[DERIVACION] Error:', e.message));
   return enviar(phone,
-    `${prefijo}👨‍💻 *Atención por especialista*\n\nEstimado/a *${name}*, un especialista de *Recupero 24/7* se comunicará con usted a la brevedad.\n\n` +
-    `🎫 Ticket: *${ticket || '—'}*\n${await lineaHorario()}\n\nMás información en:\n${SITE_URL}`,
+    `${prefijo}👨‍💻 *Atención por especialista*\n\nEstimado/a *${name}*, ya avisamos a nuestro equipo: un especialista de *Recupero 24/7* se comunicará con usted a la brevedad.\n\n` +
+    `🎫 Ticket: *${ticket || '—'}*\n${await lineaHorario()}\n\nSi es urgente, también puede escribirnos a ${EMPRESA.correo}.\n\nMás información en:\n${SITE_URL}`,
     'waiting', ctxBase(session));
 }
 
@@ -776,7 +803,7 @@ async function registrarCotizacion(phone, session, c, prefijo = '') {
     context: { ...ctxBase(session), cotizacion: c, step: 'done', device: c.dispositivo, symptom: c.sintoma, urgency: urg },
   });
 
-  trackEvent('NuevaCotizacion', { phone, device: c.dispositivo, urgency: urg });
+  trackEvent('NuevaCotizacion', { cliente: idCliente(phone), device: c.dispositivo, urgency: urg });
   await typingDelay(400);
 
   return logAndReturn(phone,
@@ -800,6 +827,9 @@ async function handleWaiting(phone, text, nl, session) {
       (nl.intencion === 'cotizacion' && RE_NUEVA_SOLICITUD.test(norm(text)))) {
     return atenderIntencion(phone, text, nl, session, 'waiting');
   }
+  // El mensaje ya quedó guardado en el chat que ve el especialista. Para no repetir lo mismo a cada
+  // línea, el recordatorio sale como mucho una vez cada ESPERA_AVISO_MINUTOS; el resto, en silencio.
+  if (!(await puedeAvisarEspera(phone))) return null;
   const name   = session.name || 'cliente';
   const ticket = ticketDe(session) || '—';
   // Un detalle adicional ("también hace ruido") queda en el chat que ve el especialista
@@ -808,8 +838,8 @@ async function handleWaiting(phone, text, nl, session) {
   await typingDelay(300);
   return logAndReturn(phone,
     `Estimado/a *${name}*, su solicitud (ticket *${ticket}*) está siendo atendida.\n\n${detalle}` +
-    `Un especialista de *Recupero 24/7* se comunicará con usted a la brevedad.\n\n` +
-    `Escriba *menú* para realizar otra consulta.\n_${SITE_URL}_`
+    `Un especialista de *Recupero 24/7* se comunicará con usted a la brevedad. Todo lo que nos escriba queda registrado para él.\n\n` +
+    `Si es urgente, escríbanos a ${EMPRESA.correo}. Escriba *menú* para volver al asistente.\n_${SITE_URL}_`
   );
 }
 
@@ -862,8 +892,8 @@ async function casosPropiosPorNumero(phone, numero) {
   const candidatos = await casosPorNumero(numero);
   const propios = candidatos.filter(c => esCasoDelRemitente(c, destinoWhatsApp(phone)));
   if (!propios.length && candidatos.length) {
-    console.warn(`[CASO] ${phone} consultó ${numero}, que no le pertenece`);
-    trackEvent('ConsultaCasoAjena', { phone, numero });
+    console.warn(`[CASO] ${idCliente(phone)} consultó ${numero}, que no le pertenece`);
+    trackEvent('ConsultaCasoAjena', { cliente: idCliente(phone), numero });
   }
   return propios;
 }
@@ -936,7 +966,7 @@ async function responderSobreCasos(phone, text, session, casosDelCliente) {
     nombre: session.name, tiempoMaxMs: tiempoRestante(session), casos: await textoDatosCasos(casos),
   });
   if (!respuesta) return null;
-  trackEvent('PreguntaCasoRespondida', { phone, casos: casos.length });
+  trackEvent('PreguntaCasoRespondida', { cliente: idCliente(phone), casos: casos.length });
   await typingDelay(300);
   return enviar(phone, respuesta, 'menu', casos.length === 1 ? conCasoVisto(session, casos[0].caso_number) : ctxBase(session));
 }

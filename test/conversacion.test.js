@@ -366,9 +366,14 @@ describe('Cliente registrado: atención en lenguaje natural', () => {
   prueba('en espera, un detalle adicional no abre otra cotización', async () => {
     await registrar(A);
     await chat(A)('quiero hablar con un especialista');
-    const r = await chat(A)('también hace un ruido raro cuando lo conecto');
+    // Recién derivado: el detalle se guarda para el especialista sin repetir el aviso
+    assert.equal(await chat(A)('también hace un ruido raro cuando lo conecto'), null);
+    // Pasado el tiempo entre recordatorios, responde y confirma que lo registró
+    await db.execute("UPDATE conversations SET espera_aviso_en = NOW() - INTERVAL '31 minutes' WHERE phone=$1", [A]);
+    const r = await chat(A)('además se calienta mucho cuando lo uso');
     assert.match(r, /Hemos registrado su comentario/);
     assert.equal((await conversacion(A)).state, 'waiting');
+    assert.equal(await db.queryOne("SELECT COUNT(*)::int AS n FROM tickets").then(x => x.n), 1);
   });
 });
 

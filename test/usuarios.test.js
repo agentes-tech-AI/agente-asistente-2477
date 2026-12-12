@@ -193,8 +193,8 @@ prueba('tras varios intentos fallidos el ingreso se bloquea unos minutos', async
 });
 
 prueba('el contador del menú cuenta las solicitudes abiertas sin caso', async () => {
-  await db.execute('TRUNCATE tickets, casos RESTART IDENTITY');
+  await db.execute('TRUNCATE tickets, casos, conversations RESTART IDENTITY');
   await db.execute(`INSERT INTO tickets (ticket_number,phone,status) VALUES ('RTD-1','p1','abierto'),('RTD-2','p2','abierto'),('RTD-3','p3','cerrado')`);
   await db.execute(`INSERT INTO casos (caso_number,ticket_number,phone,status) VALUES ('CASO-1','RTD-2','p2','en_revision')`);
-  assert.deepEqual((await llamar('/contadores', { token: await sesionAdmin() })).cuerpo, { solicitudes_sin_atender: 1 });
+  assert.deepEqual((await llamar('/contadores', { token: await sesionAdmin() })).cuerpo, { solicitudes_sin_atender: 1, derivaciones_pendientes: 0 });
 });

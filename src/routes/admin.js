@@ -5,6 +5,8 @@ const { query, execute, queryOne, nextCasoNumber } = require('../data/database')
 const { estadoInicial, validarAvanceEstado, ESTADO_ENTREGADO } = require('../services/estados');
 const { notificarCaso, destinoWhatsApp } = require('../services/notifier');
 const ses = require('../services/sesiones');
+const { cerrarDerivacion } = require('../services/derivaciones');
+const { getRedis } = require('../services/redisClient');
 
 // Un caso abierto hace más de estos días se considera fuera de plazo (mismo umbral que la insignia roja del panel)
 const DIAS_FUERA_DE_PLAZO = parseInt(process.env.PLAZO_CASO_DIAS || '7', 10) || 7;
@@ -43,16 +45,22 @@ function construirWhere(condiciones) {
   return { where: partes.length ? `WHERE ${partes.join(' AND ')}` : '', params };
 }
 
+// Un error inesperado no muestra detalles internos (SQL, rutas): el detalle queda en el registro del servidor
+const ERROR_INTERNO = 'Ocurrió un error en el servidor. Intente de nuevo.';
 const wrap = fn => (req,res,next) => fn(req,res,next).catch(err=>{
   console.error('[ADMIN]',err.message);
-  res.status(500).json({error:err.message});
+  res.status(500).json({error:ERROR_INTERNO});
 });
 
 // ── Ping público ──────────────────────────────────────────
 // `arranque` cambia cada vez que el servidor se reinicia: confirma que un despliegue ya está en marcha.
 const ARRANQUE = new Date().toISOString();
-router.get('/ping', function(req, res) {
-  res.json({ ok:true, time:new Date().toISOString(), arranque:ARRANQUE, hasKey:!!process.env.ADMIN_API_KEY, db:!!process.env.PGHOST });
+// redis: true si responde (con el certificado verificado), false si no, null si no está configurado
+router.get('/ping', async function(req, res) {
+  const redis = process.env.REDIS_URL
+    ? await Promise.race([getRedis().ping().then(r => r === 'PONG').catch(() => false), new Promise(ok => setTimeout(() => ok(false), 1500))])
+    : null;
+  res.json({ ok:true, time:new Date().toISOString(), arranque:ARRANQUE, hasKey:!!process.env.ADMIN_API_KEY, db:!!process.env.PGHOST, redis });
 });
 
 // ── Usuarios y sesiones ───────────────────────────────────
@@ -109,7 +117,8 @@ router.post('/sesion', wrap(async (req, res) => {
 
 // ── Auth ──────────────────────────────────────────────────
 // Sesión del panel (Authorization: Bearer …) o, por compatibilidad, la clave compartida
-// (x-admin-key o ?key=), que entra como el administrador principal.
+// (cabecera x-admin-key), que entra como el administrador principal. La clave ya no se acepta en la URL
+// (?key=): quedaba en el historial del navegador y en los registros.
 async function auth(req, res, next) {
   if (!process.env.ADMIN_API_KEY) return res.status(503).json({ error:'ADMIN_API_KEY no configurada' });
   try {
@@ -121,12 +130,12 @@ async function auth(req, res, next) {
       req.usuario = u;
       return next();
     }
-    const key = req.headers['x-admin-key'] || req.query.key;
+    const key = req.headers['x-admin-key'];
     if (key && ses.igualSeguro(key, process.env.ADMIN_API_KEY)) { req.usuario = await usuarioPorId('principal'); return next(); }
     return res.status(401).json({ error:'No autorizado' });
   } catch (err) {
     console.error('[ADMIN] auth:', err.message);
-    return res.status(500).json({ error: err.message });
+    return res.status(500).json({ error: ERROR_INTERNO });
   }
 }
 router.use(auth);
@@ -138,9 +147,11 @@ router.get('/yo', (req, res) => res.json(publico(req.usuario)));
 
 // Contador del menú (solicitudes abiertas sin caso): una sola consulta liviana
 router.get('/contadores', wrap(async (req, res) => {
-  const fila = await queryOne(`SELECT COUNT(*)::int AS n FROM tickets t WHERE t.status='abierto'
-    AND NOT EXISTS (SELECT 1 FROM casos k WHERE k.ticket_number=t.ticket_number)`);
-  res.json({ solicitudes_sin_atender: fila?.n || 0 });
+  const fila = await queryOne(`SELECT
+      (SELECT COUNT(*)::int FROM tickets t WHERE t.status='abierto'
+        AND NOT EXISTS (SELECT 1 FROM casos k WHERE k.ticket_number=t.ticket_number)) AS n,
+      (SELECT COUNT(*)::int FROM conversations WHERE espera_motivo IS NOT NULL) AS d`);
+  res.json({ solicitudes_sin_atender: fila?.n || 0, derivaciones_pendientes: fila?.d || 0 });
 }));
 
 // Valida los datos de un usuario; devuelve el mensaje de error o null
@@ -217,7 +228,7 @@ router.delete('/usuarios/:id', soloAdmin, wrap(async (req, res) => {
 // Las consultas van en paralelo y los conteos de casos salen de una sola pasada por la tabla
 // (antes eran unas 20 consultas, una tras otra).
 router.get('/stats', wrap(async (req, res) => {
-  const [[totales], [casos], porEtapa, leads, casosAtrasados, casosSinTecnico, casosListos, solicitudesSinAtender] = await Promise.all([
+  const [[totales], [casos], porEtapa, leads, casosAtrasados, casosSinTecnico, casosListos, solicitudesSinAtender, derivaciones] = await Promise.all([
     query(`SELECT
         (SELECT COUNT(*) FROM conversations)::int AS convs,
         (SELECT COUNT(*) FROM messages)::int AS msgs,
@@ -252,6 +263,10 @@ router.get('/stats', wrap(async (req, res) => {
     query(`SELECT t.ticket_number,t.phone,t.contact_phone,t.name,t.email,t.summary,t.status,t.created_at
       FROM tickets t WHERE t.status='abierto' AND NOT EXISTS (SELECT 1 FROM casos k WHERE k.ticket_number=t.ticket_number)
       ORDER BY t.created_at DESC LIMIT 10`),
+    // Clientes que esperan a una persona (pidieron un especialista o escribieron demasiado), los más antiguos primero
+    query(`SELECT c.phone,c.contact_phone,c.name,c.ticket_number,c.espera_motivo,c.espera_desde,
+        (SELECT m.body FROM messages m WHERE m.phone=c.phone AND m.direction='in' ORDER BY m.created_at DESC, m.id DESC LIMIT 1) AS ultimo_mensaje
+      FROM conversations c WHERE c.espera_motivo IS NOT NULL ORDER BY c.espera_desde LIMIT 20`),
   ]);
 
   res.json({
@@ -265,7 +280,7 @@ router.get('/stats', wrap(async (req, res) => {
       casos_entregados_30d: casos.entregados_30d, solicitudes_30d: totales.solicitudes_30d, solicitudes_con_caso_30d: totales.con_caso_30d,
     },
     por_etapa: porEtapa,
-    atencion: { casos_fuera_de_plazo: casosAtrasados, casos_sin_tecnico: casosSinTecnico, casos_listos: casosListos, solicitudes_sin_atender: solicitudesSinAtender },
+    atencion: { derivaciones, casos_fuera_de_plazo: casosAtrasados, casos_sin_tecnico: casosSinTecnico, casos_listos: casosListos, solicitudes_sin_atender: solicitudesSinAtender },
   });
 }));
 
@@ -506,6 +521,13 @@ router.get('/conversations', wrap(async (req, res) => {
   res.set('X-Total-Count', String(total?.n || 0));
   res.json(rows);
 }));
+// El equipo ya atendió al cliente que esperaba a una persona: sale de pendientes y el asistente vuelve a responder
+router.post('/conversations/:phone/atendida', wrap(async (req, res) => {
+  const ok = await cerrarDerivacion(decodeURIComponent(req.params.phone));
+  if (!ok) return res.status(404).json({ error: 'No se encontró la conversación.' });
+  res.json({ ok: true });
+}));
+
 // Los últimos 200 mensajes en orden cronológico (antes devolvía los 100 más antiguos)
 router.get('/messages/:phone', wrap(async (req, res) => {
   const rows = await query(`SELECT * FROM (SELECT * FROM messages WHERE phone=$1 ORDER BY created_at DESC, id DESC LIMIT 200) m

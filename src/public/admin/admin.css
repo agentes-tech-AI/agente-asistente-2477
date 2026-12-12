@@ -258,6 +258,10 @@ dl.datos dd{margin:0;overflow-wrap:anywhere}
 @media (prefers-reduced-motion: reduce){ .lateral{transition:none} }
 @media (max-width: 720px){
   .etapas{grid-template-columns:1fr}
+  /* En Inicio, los botones de cada pendiente bajan debajo del texto */
+  .atencion-item{flex-wrap:wrap}
+  .atencion-item > div{flex-basis:calc(100% - 22px)}
+  .atencion-item > .acciones{margin-left:22px}
   .encabezado h1{font-size:21px}
   .tabla.apilable thead{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
   .tabla.apilable tr{display:block;padding:10px 14px;border-bottom:1px solid var(--borde)}

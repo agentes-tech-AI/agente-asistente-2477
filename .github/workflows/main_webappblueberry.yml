@@ -10,7 +10,14 @@ on:
   workflow_dispatch:
 
 jobs:
+  # Primero las pruebas (pruebas.yml): si alguna falla, no se publica nada
+  pruebas:
+    uses: ./.github/workflows/pruebas.yml
+    permissions:
+      contents: read
+
   build:
+    needs: pruebas
     runs-on: ubuntu-latest
     permissions:
       contents: read #This is required for actions/checkout

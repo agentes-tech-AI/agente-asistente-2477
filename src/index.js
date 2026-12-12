@@ -11,9 +11,14 @@ const { initSchema }    = require('./data/database');
 const { handleMessage } = require('./handlers/messageHandler');
 const adminRoutes       = require('./routes/admin');
 const { crearEstaticos, comprimirJson } = require('./routes/estaticos');
+const { cabecerasSeguridad, cspPanel } = require('./routes/seguridad');
+const { validarFirmaTwilio } = require('./services/firmaTwilio');
+const { idCliente } = require('./services/privacidad');
 
 const app  = express();
 const PORT = process.env.PORT || process.env.WEBSITES_PORT || 8080;
+app.disable('x-powered-by');
+app.use(cabecerasSeguridad);   // nosniff, sin marcos, sin referer y HTTPS estricto (routes/seguridad.js)
 
 // Archivos estáticos - PRIMERO antes de cualquier otro middleware.
 // En memoria, comprimidos y con versión (ver routes/estaticos.js); express.static queda de respaldo.
@@ -28,47 +33,33 @@ app.use(express.json({ limit: '10mb' })); // evidencias de pago en base64 (máx 
 // ── Panel Admin ($0 extra — incluido en el App Service) ────
 app.use('/api/admin', comprimirJson, adminRoutes);
 // Acepta /admin y /ADMIN (case insensitive)
-app.get(['/admin', '/ADMIN', '/Admin'], estaticos.paginaAdmin);
+app.get(['/admin', '/ADMIN', '/Admin'], cspPanel, estaticos.paginaAdmin);
 
 // ── Estado interno ────────────────────────────────────────
 const appState = { dbReady: false };
 
 // ── Validar firma Twilio ───────────────────────────────────
-function validateTwilio(req, res, next) {
-  if (process.env.NODE_ENV !== 'production') return next();
-  const host = process.env.WEBSITE_HOSTNAME || req.hostname;
-  const url  = `https://${host}${req.originalUrl}`;
-  const valid = twilio.validateRequest(
-    process.env.TWILIO_AUTH_TOKEN,
-    req.headers['x-twilio-signature'] || '',
-    url,
-    req.body
-  );
-  if (!valid) {
-    console.warn('[Security] Firma Twilio inválida');
-    return res.status(403).send('Forbidden');
-  }
-  next();
-}
+// En services/firmaTwilio.js: en Azure se valida siempre, aunque falte NODE_ENV=production
 
 // ── WEBHOOK PRINCIPAL ─────────────────────────────────────
-app.post('/webhook', validateTwilio, async (req, res) => {
+app.post('/webhook', validarFirmaTwilio, async (req, res) => {
   const twiml = new twilio.twiml.MessagingResponse();
   const phone = req.body.From || '';
   const text  = req.body.Body || '';
   const externalUserId   = req.body.ExternalUserId || null;
   const profileName      = req.body.ProfileName || null;
 
+  const cliente = idCliente(phone);   // en los registros no va el número ni el texto del cliente
   try {
-    console.log(`[IN]  ${phone}: ${text.substring(0, 80)}`);
+    console.log(`[IN]  ${cliente} (${text.length} caracteres)`);
     const reply = await handleMessage(phone, text, { profileName, externalUserId });
     if (reply) {
       twiml.message(reply);
-      console.log(`[OUT] ${phone}: ${reply.substring(0, 80)}`);
-      trackEvent('MensajeEnviado', { phone });
+      console.log(`[OUT] ${cliente}`);
+      trackEvent('MensajeEnviado', { cliente });
     }
   } catch (err) {
-    trackException(err, { phone, text });
+    trackException(err, { cliente });
     console.error('[ERROR] webhook:', err.message);
     twiml.message('😅 Problema técnico. Escribe *menú* para continuar.');
   }

@@ -10,6 +10,7 @@ const { queryOne } = require('../data/database');
 const { logMessage } = require('./sessionManager');
 const { labelEstadoCaso, ESTADO_ENTREGADO } = require('./estados');
 const { trackEvent, trackException } = require('../config/azure');
+const { idCliente } = require('./privacidad');
 
 const SITE_URL = 'https://recuperotusdatos.com';
 
@@ -86,7 +87,7 @@ async function enviarWhatsApp(to, body, contentSid, variables) {
 
   // Modo simulación (desarrollo/pruebas): registra el mensaje sin llamar a Twilio
   if (process.env.NOTIFICACIONES_DRY_RUN === '1') {
-    console.log(`[NOTIF] (simulado) → ${to}: ${body.substring(0, 80)}`);
+    console.log(`[NOTIF] (simulado) → ${idCliente(to)}`);
     await logMessage(to, 'out', body);
     return { ok: true, sid: 'dry-run', to };
   }
@@ -97,7 +98,7 @@ async function enviarWhatsApp(to, body, contentSid, variables) {
 
   const msg = await getClient().messages.create(params);
   await logMessage(to, 'out', body);
-  console.log(`[NOTIF] → ${to} (${msg.sid})`);
+  console.log(`[NOTIF] → ${idCliente(to)} (${msg.sid})`);
   return { ok: true, sid: msg.sid, to };
 }
 
@@ -118,7 +119,7 @@ async function notificarCaso(casoNumber, tipo) {
     const variables  = { 1: caso.name || 'cliente', 2: caso.caso_number, 3: caso.ticket_number || '—', 4: estado };
 
     const r = await enviarWhatsApp(to, body, contentSid || null, variables);
-    trackEvent('NotificacionCaso', { caso: casoNumber, tipo, to, ok: String(r.ok) });
+    trackEvent('NotificacionCaso', { caso: casoNumber, tipo, cliente: idCliente(to), ok: String(r.ok) });
     return r;
   } catch (err) {
     trackException(err, { service: 'notifier', caso: casoNumber, tipo });
@@ -127,4 +128,27 @@ async function notificarCaso(casoNumber, tipo) {
   }
 }
 
-module.exports = { notificarCaso, enviarWhatsApp, destinoWhatsApp };
+// Aviso al equipo (por ejemplo, un cliente pidió un especialista) a los WhatsApp de AVISO_EQUIPO_WHATSAPP,
+// separados por coma. Fuera de las 24 h desde el último mensaje de ese número, WhatsApp exige una plantilla
+// aprobada: AVISO_EQUIPO_CONTENT_SID con la variable {{1}} = texto del aviso. No se guarda en Conversaciones.
+async function avisarEquipo(texto) {
+  const destinos = String(process.env.AVISO_EQUIPO_WHATSAPP || '').split(',').map(destinoWhatsApp).filter(Boolean);
+  const from = process.env.TWILIO_WHATSAPP_NUMBER;
+  if (!destinos.length || !from) return { ok: false, skipped: true };
+  const contentSid = process.env.AVISO_EQUIPO_CONTENT_SID;
+  let enviados = 0;
+  for (const to of destinos) {
+    try {
+      if (process.env.NOTIFICACIONES_DRY_RUN === '1') console.log(`[AVISO-EQUIPO] (simulado) → ${idCliente(to)}`);
+      else await getClient().messages.create(contentSid
+        ? { from, to, contentSid, contentVariables: JSON.stringify({ 1: texto }) }
+        : { from, to, body: texto });
+      enviados++;
+    } catch (err) {
+      console.warn('[AVISO-EQUIPO] No se pudo enviar:', err.message);
+    }
+  }
+  return { ok: enviados > 0, enviados };
+}
+
+module.exports = { notificarCaso, enviarWhatsApp, destinoWhatsApp, avisarEquipo };

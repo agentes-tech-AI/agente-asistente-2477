@@ -1,8 +1,9 @@
 // Conversaciones de WhatsApp: lista con búsqueda y el hilo del cliente elegido (solo lectura en esta versión).
 import { obtener, consulta } from '../api.js';
-import { html, pintar, hace, telefonoVisible, iniciales, demorar, icono } from '../ui.js';
+import { html, pintar, hace, telefonoVisible, iniciales, demorar, icono, aviso } from '../ui.js';
 import { PASO_CONVERSACION } from '../catalogos.js';
 import { chat } from './caso.js';
+import { marcarAtendida } from './inicio.js';
 
 const LIMITE = 30;
 const estado = { q: '', cantidad: LIMITE };
@@ -55,9 +56,14 @@ export async function mostrar(el, { m, vigente }) {
         <div><b>${c.name || telefonoVisible(c)}</b><div style="font-size:13px;color:var(--suave)">${telefonoVisible(c)}${c.state ? ` · ${PASO_CONVERSACION[c.state] || c.state}` : ''}</div></div>
         ${c.ticket_number ? html`<a class="btn btn-chico" href="#/solicitudes?q=${encodeURIComponent(c.ticket_number)}">Solicitud ${c.ticket_number}</a>` : ''}
         ${c.caso_number ? html`<a class="btn btn-chico btn-p" href="#/casos/${encodeURIComponent(c.caso_number)}">Caso ${c.caso_number}</a>` : ''}
+        ${c.espera_motivo ? html`<button type="button" class="btn btn-chico btn-p" data-atendida>Marcar atendida</button>` : ''}
       </div>
       ${chat(mensajes, c.name)}
       <div class="chat-pie">Vista de solo lectura. Responder y tomar la conversación desde el panel llegará en la siguiente fase.</div>`);
+    const atendida = hilo.querySelector('[data-atendida]');
+    if (atendida) atendida.addEventListener('click', async () => {
+      try { await marcarAtendida(elegido, atendida); cargarLista(); cargarHilo(); } catch (e) { aviso(e.message, 'error'); }
+    });
     const caja = hilo.querySelector('.mensajes');
     if (caja) { caja.style.maxHeight = '70vh'; caja.scrollTop = caja.scrollHeight; }
   };
