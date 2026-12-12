@@ -227,6 +227,10 @@ async function initSchema() {
   // Migraciones seguras — celular de contacto (WhatsApp puede ocultar el número: usernames / BSUID)
   await execute("ALTER TABLE conversations ADD COLUMN IF NOT EXISTS contact_phone TEXT DEFAULT NULL").catch(()=>{});
   await execute("ALTER TABLE conversations ADD COLUMN IF NOT EXISTS external_user_id TEXT DEFAULT NULL").catch(()=>{});
+  // Cliente que espera a una persona (services/derivaciones.js): motivo, desde cuándo y último recordatorio
+  await execute("ALTER TABLE conversations ADD COLUMN IF NOT EXISTS espera_motivo TEXT DEFAULT NULL").catch(()=>{});
+  await execute("ALTER TABLE conversations ADD COLUMN IF NOT EXISTS espera_desde TIMESTAMPTZ DEFAULT NULL").catch(()=>{});
+  await execute("ALTER TABLE conversations ADD COLUMN IF NOT EXISTS espera_aviso_en TIMESTAMPTZ DEFAULT NULL").catch(()=>{});
   await execute("ALTER TABLE tickets ADD COLUMN IF NOT EXISTS contact_phone TEXT DEFAULT NULL").catch(()=>{});
   // Preguntas frecuentes fijas (dirección y horario): se reconocen por su clave
   await execute("ALTER TABLE faq ADD COLUMN IF NOT EXISTS clave TEXT DEFAULT NULL").catch(()=>{});
@@ -236,6 +240,10 @@ async function initSchema() {
       nombre      TEXT PRIMARY KEY,
       aplicada_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     )`).catch(()=>{});
+  // Una sola vez: quienes pidieron un especialista en los últimos 30 días y siguen esperando pasan a pendientes
+  await aplicarUnaVez('derivaciones-pendientes-2026-12', cliente => cliente.query(`UPDATE conversations c SET espera_motivo='especialista', espera_desde=c.updated_at
+    WHERE c.state='waiting' AND c.espera_motivo IS NULL AND EXISTS (SELECT 1 FROM messages m WHERE m.phone=c.phone
+      AND m.direction='out' AND m.body LIKE '%Atención por especialista%' AND m.created_at > NOW() - INTERVAL '30 days')`));
   // Usuarios del panel. El «principal» es el administrador que entra con la clave compartida
   // (ADMIN_API_KEY): no se puede borrar ni dejar de ser administrador.
   await execute(`CREATE TABLE IF NOT EXISTS usuarios (

@@ -266,7 +266,7 @@ customEvents
 ```kusto
 customEvents
 | where timestamp > ago(30d) and name == "ConsultaCasoAjena"
-| project timestamp, phone = tostring(customDimensions.phone), numero = tostring(customDimensions.numero)
+| project timestamp, cliente = tostring(customDimensions.cliente), numero = tostring(customDimensions.numero)
 ```
 
 ## 11. Configuración

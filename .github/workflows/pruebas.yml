@@ -1,12 +1,11 @@
-# Corre las pruebas automatizadas (npm test) en cada pull request y en cada push a main.
-# No despliega nada: el despliegue sigue en main_webappblueberry.yml.
+# Corre las pruebas automatizadas (npm test) en cada pull request.
+# El despliegue (main_webappblueberry.yml) también llama a este flujo antes de publicar:
+# si alguna prueba falla, no se despliega.
 name: Pruebas
 
 on:
   pull_request:
-  push:
-    branches:
-      - main
+  workflow_call:
   workflow_dispatch:
 
 jobs:

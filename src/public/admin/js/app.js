@@ -68,7 +68,11 @@ function entrar(u) {
   cargarCatalogos(true);
   if (!location.hash || location.hash === '#') location.hash = '#/inicio';
   else mostrarRuta();
+  derivacionesVistas = null;
   actualizarContadores();
+  // Cada minuto se revisa si alguien espera a una persona (consulta liviana; en pestañas ocultas no se pide)
+  clearInterval(revisionPeriodica);
+  revisionPeriodica = setInterval(() => { if (!document.hidden) actualizarContadores(); }, 60000);
 }
 
 function pintarUsuario(u) {
@@ -82,6 +86,7 @@ function pintarUsuario(u) {
 
 // Con «Salir» el siguiente ingreso empieza en Inicio; si la sesión venció, se vuelve a la misma pantalla
 function salir({ conservarRuta = false } = {}) {
+  clearInterval(revisionPeriodica);
   cerrarSesion();
   if (!conservarRuta) { history.replaceState(null, '', location.pathname + location.search); $('usuario').value = ''; }
   document.title = TITULO;
@@ -128,13 +133,25 @@ async function mostrarRuta() {
   }
 }
 
-// Contador de solicitudes sin atender en el menú (consulta liviana, no las estadísticas completas)
+// Contadores del menú (consulta liviana, no las estadísticas completas): solicitudes sin atender y
+// clientes que esperan a una persona. Si llega un pedido nuevo de especialista, se avisa en pantalla.
+let revisionPeriodica = null;
+let derivacionesVistas = null;
+function pintarCuenta(id, n, etiqueta) {
+  const el = $(id);
+  el.textContent = n; el.hidden = !n;
+  el.setAttribute('aria-label', `${n} ${etiqueta}`);
+}
 async function actualizarContadores() {
   try {
-    const n = (await obtener('/contadores')).solicitudes_sin_atender || 0;
-    const el = $('cuenta-solicitudes');
-    el.textContent = n; el.hidden = !n;
-    el.setAttribute('aria-label', `${n} sin atender`);
+    const c = await obtener('/contadores');
+    const esperan = c.derivaciones_pendientes || 0;
+    pintarCuenta('cuenta-solicitudes', c.solicitudes_sin_atender || 0, 'sin atender');
+    pintarCuenta('cuenta-conversaciones', esperan, esperan === 1 ? 'cliente espera a una persona' : 'clientes esperan a una persona');
+    if (derivacionesVistas !== null && esperan > derivacionesVistas) {
+      aviso(esperan - derivacionesVistas === 1 ? 'Un cliente pidió hablar con una persona. Véalo en Inicio.' : `${esperan - derivacionesVistas} clientes piden hablar con una persona. Véalos en Inicio.`);
+    }
+    derivacionesVistas = esperan;
   } catch (_) { /* sin contador */ }
 }
 
@@ -143,6 +160,9 @@ function abrirMenu() { $('app').classList.add('menu-abierto'); $('btn-menu').set
 function cerrarMenu() { $('app').classList.remove('menu-abierto'); $('btn-menu').setAttribute('aria-expanded', 'false'); }
 
 document.addEventListener('DOMContentLoaded', async () => {
+  const logo = $('logo-ingreso');
+  if (logo.complete && !logo.naturalWidth) logo.hidden = true;
+  else logo.addEventListener('error', () => { logo.hidden = true; });
   $('form-ingreso').addEventListener('submit', alIngresar);
   $('btn-salir').addEventListener('click', () => salir());
   $('btn-menu').addEventListener('click', () => ($('app').classList.contains('menu-abierto') ? cerrarMenu() : abrirMenu()));

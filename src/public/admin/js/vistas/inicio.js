@@ -1,12 +1,24 @@
 // Inicio: lo que requiere atención hoy, indicadores útiles y solicitudes nuevas.
-import { obtener, usuarioActual } from '../api.js';
-import { html, pintar, hace, leerResumen, chipUrgencia, telefonoVisible, icono, avisarCambio } from '../ui.js';
+import { obtener, crear, usuarioActual } from '../api.js';
+import { html, pintar, hace, leerResumen, chipUrgencia, telefonoVisible, icono, avisarCambio, conEspera, aviso } from '../ui.js';
 import { cargarCatalogos, etapas, nombreEtapa, ENTREGADO } from '../catalogos.js';
 import { abrirFormularioCaso, abrirSolicitud, baseCasoDesdeSolicitud } from '../formularios.js';
 
 function saludo() {
   const h = new Date().getHours();
   return h < 12 ? 'Buenos días' : h < 19 ? 'Buenas tardes' : 'Buenas noches';
+}
+
+const MOTIVO_ESPERA = {
+  especialista: 'pidió hablar con un especialista',
+  limite: 'escribió muchos mensajes hoy y espera respuesta',
+};
+
+// Marca como atendido a un cliente que esperaba a una persona (el asistente vuelve a responderle)
+export async function marcarAtendida(phone, boton) {
+  await conEspera(boton, () => crear('/conversations/' + encodeURIComponent(phone) + '/atendida', {}));
+  aviso('Conversación marcada como atendida. El asistente vuelve a responder al cliente.');
+  avisarCambio();
 }
 
 function indicador({ titulo, valor, detalle, ir, alerta }) {
@@ -23,6 +35,12 @@ export async function mostrar(el, { vigente }) {
 
   // Lista "Requiere atención": lo más urgente primero
   const pendientes = [
+    // Primero, quien espera a una persona: el cliente está del otro lado del chat ahora
+    ...(a.derivaciones || []).map(d => ({ color: '#C0392B',
+      titulo: html`${d.name || telefonoVisible(d)} ${MOTIVO_ESPERA[d.espera_motivo] || 'espera a una persona'}`,
+      detalle: `${d.ticket_number ? 'Ticket ' + d.ticket_number + ' · ' : ''}${telefonoVisible(d)} · espera ${hace(d.espera_desde)}${d.ultimo_mensaje ? ' · «' + d.ultimo_mensaje.slice(0, 80) + '»' : ''}`,
+      accion: html`<span class="acciones"><a class="btn btn-chico btn-p" href="#/conversaciones/${encodeURIComponent(d.phone)}">Ver chat</a>
+        <button type="button" class="btn btn-chico" data-atendida="${d.phone}">Marcar atendida</button></span>` })),
     ...(a.casos_fuera_de_plazo || []).map(c => ({ color: '#C0392B', titulo: html`<a href="#/casos/${encodeURIComponent(c.caso_number)}">${c.caso_number}</a> · ${c.device || 'Equipo'} lleva ${c.dias_abierto} días abierto`, detalle: `${c.name || 'Cliente'} · ${nombreEtapa(c.status)} · ${c.technician || 'Sin asignar'}`, accion: html`<a class="btn btn-chico" href="#/casos/${encodeURIComponent(c.caso_number)}">Abrir</a>` })),
     ...(a.solicitudes_sin_atender || []).map(t => {
       const r = leerResumen(t.summary);
@@ -86,4 +104,7 @@ export async function mostrar(el, { vigente }) {
     abrirFormularioCaso({ base: baseCasoDesdeSolicitud(t), alGuardar: num => { avisarCambio(); location.hash = '#/casos/' + encodeURIComponent(num); } });
   }));
   el.querySelectorAll('[data-atender]').forEach(b => b.addEventListener('click', () => abrirSolicitud(porNumero[b.dataset.atender], refrescar)));
+  el.querySelectorAll('[data-atendida]').forEach(b => b.addEventListener('click', async () => {
+    try { await marcarAtendida(b.dataset.atendida, b); mostrar(el, { vigente }); } catch (e) { aviso(e.message, 'error'); }
+  }));
 }

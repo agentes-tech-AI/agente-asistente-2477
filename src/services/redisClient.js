@@ -23,7 +23,9 @@ function getRedis() {
       host,
       port:     parseInt(process.env.REDIS_PORT || '6379'),
       password: process.env.REDIS_PASSWORD,
-      tls:      { rejectUnauthorized: false }, // Upstash usa puerto 6379 con TLS
+      // Upstash usa TLS en el puerto 6379 y su certificado se verifica.
+      // REDIS_TLS_INSEGURO=1 desactiva la verificación, solo para diagnosticar un problema puntual.
+      tls:      process.env.REDIS_TLS_INSEGURO === '1' ? { rejectUnauthorized: false } : { servername: host },
       retryStrategy: (t) => t > 4 ? null : t * 300,
       enableReadyCheck: true,
       lazyConnect: true,
