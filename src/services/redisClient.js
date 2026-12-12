@@ -2,6 +2,13 @@
 const Redis = require('ioredis');
 
 let client = null;
+let ultimoError = null;   // código del último error de conexión (para /api/admin/ping)
+
+// Solo el código (ENOTFOUND, WRONGPASS, CERT_HAS_EXPIRED…): nunca el mensaje, que puede llevar el host
+function codigoError(e) {
+  const c = (e && (e.code || (e.errors && e.errors[0] && e.errors[0].code))) || (/^([A-Z][A-Z_]+)\b/.exec((e && e.message) || '') || [])[1];
+  return /^[A-Z0-9_]+$/.test(c || '') ? c : 'ERROR';
+}
 
 // Sin REDIS_URL (desarrollo y pruebas) toda operación falla al instante y quien llama usa
 // su alternativa: la sesión se lee de PostgreSQL y el límite de mensajes no se aplica.
@@ -32,10 +39,14 @@ function getRedis() {
     });
 
     client.on('connect', () => console.log('[Redis] Conectado a Upstash ✓'));
+    client.on('ready',   () => { ultimoError = null; });
     // AggregateError (varios intentos IPv4/IPv6) llega sin message: usar el primer error interno
-    client.on('error',   (e) => console.warn('[Redis] Error:', e.message || e.errors?.[0]?.message || e.code || String(e)));
+    client.on('error',   (e) => {
+      ultimoError = codigoError(e);
+      console.warn('[Redis] Error:', e.message || e.errors?.[0]?.message || e.code || String(e));
+    });
   }
   return client;
 }
 
-module.exports = { getRedis };
+module.exports = { getRedis, ultimoErrorRedis: () => ultimoError, codigoError };

@@ -6,7 +6,7 @@ const { estadoInicial, validarAvanceEstado, ESTADO_ENTREGADO } = require('../ser
 const { notificarCaso, destinoWhatsApp } = require('../services/notifier');
 const ses = require('../services/sesiones');
 const { cerrarDerivacion } = require('../services/derivaciones');
-const { getRedis } = require('../services/redisClient');
+const { getRedis, ultimoErrorRedis } = require('../services/redisClient');
 
 // Un caso abierto hace más de estos días se considera fuera de plazo (mismo umbral que la insignia roja del panel)
 const DIAS_FUERA_DE_PLAZO = parseInt(process.env.PLAZO_CASO_DIAS || '7', 10) || 7;
@@ -55,12 +55,14 @@ const wrap = fn => (req,res,next) => fn(req,res,next).catch(err=>{
 // ── Ping público ──────────────────────────────────────────
 // `arranque` cambia cada vez que el servidor se reinicia: confirma que un despliegue ya está en marcha.
 const ARRANQUE = new Date().toISOString();
-// redis: true si responde (con el certificado verificado), false si no, null si no está configurado
+// redis: true si responde (con el certificado verificado), false si no, null si no está configurado.
+// Si no responde, redis_error trae solo el código del error (ENOTFOUND, WRONGPASS, CERT_HAS_EXPIRED…)
 router.get('/ping', async function(req, res) {
   const redis = process.env.REDIS_URL
     ? await Promise.race([getRedis().ping().then(r => r === 'PONG').catch(() => false), new Promise(ok => setTimeout(() => ok(false), 1500))])
     : null;
-  res.json({ ok:true, time:new Date().toISOString(), arranque:ARRANQUE, hasKey:!!process.env.ADMIN_API_KEY, db:!!process.env.PGHOST, redis });
+  const extra = redis === false ? { redis_error: ultimoErrorRedis() || 'SIN_RESPUESTA' } : {};
+  res.json({ ok:true, time:new Date().toISOString(), arranque:ARRANQUE, hasKey:!!process.env.ADMIN_API_KEY, db:!!process.env.PGHOST, redis, ...extra });
 });
 
 // ── Usuarios y sesiones ───────────────────────────────────

@@ -129,6 +129,14 @@ describe('Registros sin datos del cliente', () => {
     assert.match(a, /^c-[0-9a-f]{10}$/);
     assert.ok(!a.includes('911111111'));
   });
+
+  test('del error de Redis solo se informa el código, nunca el mensaje con el host', () => {
+    const { codigoError } = require('../src/services/redisClient');
+    assert.equal(codigoError({ code: 'ENOTFOUND' }), 'ENOTFOUND');
+    assert.equal(codigoError(new Error('WRONGPASS invalid username-password pair')), 'WRONGPASS');
+    assert.equal(codigoError(Object.assign(new Error(''), { errors: [{ code: 'ECONNREFUSED' }] })), 'ECONNREFUSED');
+    assert.equal(codigoError(new Error('falló mi-base.upstash.io:6379')), 'ERROR');
+  });
 });
 
 // ─────────────────────────────────────────────────────────────
