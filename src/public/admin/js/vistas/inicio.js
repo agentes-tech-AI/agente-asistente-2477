@@ -12,6 +12,7 @@ function saludo() {
 const MOTIVO_ESPERA = {
   especialista: 'pidió hablar con un especialista',
   limite: 'escribió muchos mensajes hoy y espera respuesta',
+  falla: 'no recibió respuesta por una falla técnica',
 };
 
 // Marca como atendido a un cliente que esperaba a una persona (el asistente vuelve a responderle)

@@ -134,6 +134,27 @@ async function initSchema() {
 
   await execute(`CREATE INDEX IF NOT EXISTS idx_msg_phone ON messages(phone, created_at DESC)`);
 
+  // Cola de mensajes entrantes (services/colaMensajes.js): el webhook confirma a Twilio al instante y el
+  // mensaje se responde después. message_sid único = un mensaje que Twilio entrega dos veces se descarta.
+  await execute(`
+    CREATE TABLE IF NOT EXISTS mensajes_entrantes (
+      id               BIGSERIAL PRIMARY KEY,
+      message_sid      TEXT NOT NULL UNIQUE,
+      phone            TEXT NOT NULL,
+      para             TEXT,
+      body             TEXT,
+      profile_name     TEXT,
+      external_user_id TEXT,
+      estado           TEXT NOT NULL DEFAULT 'pendiente',
+      intentos         INT  NOT NULL DEFAULT 0,
+      recibido_en      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      tomado_en        TIMESTAMPTZ,
+      respondido_en    TIMESTAMPTZ,
+      error            TEXT
+    )`);
+  await execute(`CREATE INDEX IF NOT EXISTS idx_entrantes_abiertos ON mensajes_entrantes (phone, id) WHERE estado IN ('pendiente','procesando')`);
+  await execute(`CREATE INDEX IF NOT EXISTS idx_entrantes_recibido ON mensajes_entrantes (recibido_en)`);
+
   // Columnas nuevas en tablas existentes (migracion segura)
   await execute(`ALTER TABLE conversations ADD COLUMN IF NOT EXISTS ticket_number TEXT`).catch(()=>{});
 

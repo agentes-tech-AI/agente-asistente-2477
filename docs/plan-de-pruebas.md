@@ -32,7 +32,19 @@ Archivo: `src/services/nlu.js`.
 
 Las respuestas a preguntas libres siguen este orden: IA → preguntas frecuentes de la base → un mensaje con ejemplos de lo que puede escribir. A un mensaje en texto libre nunca responde «elija del 1 al 6».
 
-**Tiempo de respuesta.** Twilio espera la respuesta del webhook unos 15 s. Entender el mensaje y responder con IA debe caber en `RESPUESTA_MAX_MS` (12 s por defecto). Si no queda tiempo para la IA, responde con las preguntas frecuentes.
+**Tiempo de respuesta.** Entender el mensaje y responder con IA debe caber en `RESPUESTA_MAX_MS` (12 s por defecto). Si no queda tiempo para la IA, responde con las preguntas frecuentes.
+
+**Cola de mensajes (desde diciembre de 2026).** El webhook ya no responde dentro de la petición de Twilio:
+
+1. Guarda el mensaje en `mensajes_entrantes` y confirma a Twilio con una respuesta vacía en milisegundos. El `MessageSid` es único, así que un mensaje que Twilio entrega dos veces se responde una sola vez.
+2. Muestra «escribiendo…» al cliente, salvo si espera a una persona.
+3. Espera `AGRUPAR_MS` (3 s) por si el cliente sigue escribiendo, y responde la ráfaga en un solo mensaje. Nunca espera más de `AGRUPAR_MAX_MS` (8 s) desde el primer mensaje. Un saludo suelto dentro de una ráfaga se ignora («hola» + «2» = opción 2).
+4. Responde un turno a la vez por conversación: lo que llega mientras responde va en el turno siguiente.
+5. Envía la respuesta por la API de Twilio y reintenta los errores pasajeros (sin conexión, 429, 5xx). Un texto de más de 1.600 caracteres se envía en partes.
+6. Si no puede responder, se disculpa con el cliente y la conversación aparece en Inicio del panel con el motivo «falla técnica».
+7. Al arrancar, y cada minuto, retoma los mensajes que quedaron sin responder por un reinicio o un despliegue.
+
+Con `PROCESAMIENTO_ASINCRONO=0` vuelve a responder dentro de la petición, como antes. También responde así si la cola no puede guardar el mensaje, por ejemplo mientras la base de datos arranca.
 
 ## 4. Niveles de prueba
 
@@ -40,6 +52,7 @@ Las respuestas a preguntas libres siguen este orden: IA → preguntas frecuentes
 |---|---|---|---|---|
 | **N1** Comprensión | Intención y datos de cada frase; correo, celular, caso, nombre; cuándo se consulta a la IA; validación y respaldo de la IA (simulada) | `test/nlu.test.js`, `test/corpus-nlu.json` | Nada (sin base de datos ni IA) | En cada cambio: `npm test` y en cada PR (GitHub Actions «Pruebas») |
 | **N2** Conversaciones completas | Mensajes sucesivos como en WhatsApp: respuestas, estados y datos guardados | `test/conversacion.test.js`, `test/apoyo-bd.js` | PostgreSQL de pruebas; IA simulada | En cada cambio: `npm test` y en cada PR |
+| **N2** Cola de mensajes | Confirmación inmediata, mensajes repetidos, ráfagas, un turno a la vez, reintentos, fallas y mensajes retomados al arrancar | `test/cola.test.js` | PostgreSQL de pruebas; Twilio simulado | En cada cambio: `npm test` y en cada PR |
 | **N3** Precisión con la IA real | Corpus completo contra Azure Foundry; precisión de intenciones ≥ 90 % | `scripts/evaluar-nlu.js` | Credenciales de Azure Foundry (unas 75 llamadas, costo mínimo) | Antes de desplegar cambios en `nlu.js`, en el prompt o en el modelo |
 | **N4** Prueba manual en WhatsApp | El guion de la sección 7 con un número real | — | Número de WhatsApp de pruebas (o sandbox de Twilio) apuntando a un entorno de pruebas | Antes de pasar a producción |
 | **N5** Monitoreo en producción | Mensajes no entendidos, intenciones más frecuentes, uso de la IA | App Insights y tabla `messages` | Acceso a Azure | Cada semana durante el primer mes; luego cada mes |
@@ -261,6 +274,25 @@ customEvents
 | order by timestamp desc
 ```
 
+**Tiempo de respuesta real**, desde el primer mensaje del cliente hasta que sale la respuesta (incluye la espera de la ráfaga). Desde que existe la cola, la duración del webhook en `requests` ya no lo mide: el webhook solo confirma.
+
+```kusto
+customEvents
+| where timestamp > ago(30d) and name == "MensajeEnviado" and isnotempty(customDimensions.latencia_ms)
+| extend latencia_s = todouble(customDimensions.latencia_ms) / 1000, mensajes = toint(customDimensions.mensajes)
+| summarize respuestas = count(), p50_s = round(percentile(latencia_s, 50), 1), p95_s = round(percentile(latencia_s, 95), 1),
+            max_s = round(max(latencia_s), 1), rafagas = countif(mensajes > 1)
+```
+
+**Mensajes repetidos por Twilio y respuestas que no se pudieron enviar:**
+
+```kusto
+union
+  (customEvents | where timestamp > ago(30d) and name == "MensajeDuplicado" | summarize veces = count() by que = "Mensaje repetido descartado"),
+  (traces | where timestamp > ago(30d) and message startswith "[COLA]" | summarize veces = count() by que = substring(message, 0, 60))
+| order by veces desc
+```
+
 **Intentos de ver casos ajenos:**
 
 ```kusto
@@ -278,6 +310,10 @@ customEvents
 | `AI_TIMEOUT_MS` | `9000` | Tiempo máximo de la IA para responder una consulta |
 | `AI_TEMPERATURE` | `0.2` | Creatividad de la IA al responder (0 a 1); baja para que no invente datos |
 | `RESPUESTA_MAX_MS` | `12000` | Tiempo máximo para responder un mensaje completo |
+| `PROCESAMIENTO_ASINCRONO` | `1` | `0` responde dentro de la petición de Twilio, sin cola |
+| `AGRUPAR_MS` | `3000` | Espera por si el cliente sigue escribiendo |
+| `AGRUPAR_MAX_MS` | `8000` | Espera máxima desde el primer mensaje de la ráfaga |
+| `INDICADOR_ESCRIBIENDO` | `1` | `0` no muestra «escribiendo…» (función en beta de Twilio) |
 | `TYPING_DELAY_MS` | `0` | Pausa «escribiendo…» antes de responder; desactivada por defecto |
 | `UMBRAL_NLU` | `0.9` | Precisión mínima de `evaluar-nlu` |
 
@@ -285,7 +321,9 @@ customEvents
 
 | Riesgo | Mitigación |
 |---|---|
-| La IA tarda y Twilio corta la respuesta | Tiempos límite sin reintentos; presupuesto total de 12 s; respaldo con reglas y preguntas frecuentes |
+| La IA tarda y Twilio corta la respuesta | El webhook confirma al instante y responde después por la API (cola); tiempos límite de la IA y presupuesto de 12 s; respaldo con reglas y preguntas frecuentes |
+| Twilio entrega dos veces el mismo mensaje | `MessageSid` único en `mensajes_entrantes`: el repetido se descarta |
+| Un reinicio o despliegue deja mensajes sin responder | Quedan pendientes en `mensajes_entrantes` y se retoman al arrancar y cada minuto |
 | La IA entiende mal o inventa datos | Validación de los datos contra el mensaje, lista cerrada de intenciones y dispositivos, corpus y evaluación N3 |
 | La IA inventa datos de la empresa (dirección, teléfono, correo, web) | Datos oficiales en las instrucciones, regla «no inventar», temperatura 0,2 y filtro que descarta la respuesta si trae un dato que no está en sus fuentes (D1–D7) |
 | Mayor costo de IA | Los mensajes inequívocos (números, saludos, correos, «sí» al confirmar) no llaman a la IA; la clasificación es un JSON corto con `gpt-4o-mini` |
