@@ -16,6 +16,7 @@ const crypto = require('crypto');
 const { query, execute, getPool } = require('../data/database');
 const { trackEvent, trackException } = require('../config/azure');
 const { idCliente } = require('./privacidad');
+const { vincularEnvio } = require('./entregas');
 const nlu = require('./nlu');
 
 const entero = (valor, porDefecto) => {
@@ -175,11 +176,17 @@ function crearCola(opciones) {
 
     if (respuesta) {
       const partes = dividirMensaje(respuesta);
+      let sidEnviado = null;
       try {
-        for (const parte of partes) await enviarConReintentos(phone, parte, ultimo.para);
+        for (const parte of partes) {
+          const r = await enviarConReintentos(phone, parte, ultimo.para);
+          if (r && r.sid) sidEnviado = r.sid;
+        }
       } catch (err) {
         return fallar(phone, ids, err);
       }
+      // Para saber si llegó (services/entregas.js): el SID del último mensaje enviado queda en la respuesta guardada
+      await vincularEnvio(phone, respuesta, sidEnviado).catch(e => console.warn('[COLA] No se pudo guardar el SID:', e.message));
       const latencia = Date.now() - desde;
       console.log(`[OUT] ${cliente} (${filas.length} mensaje${filas.length > 1 ? 's' : ''}, ${latencia} ms)`);
       // mensajes: cuántos del cliente respondió este turno; partes: cuántos mensajes de WhatsApp se enviaron
@@ -268,8 +275,9 @@ function avisoDeFalla(enviar) {
       .catch(e => console.error('[COLA] No se pudo marcar la conversación:', e.message));
     const texto = `😅 Tuvimos un problema técnico y no pudimos responder su último mensaje. Ya avisamos a nuestro equipo para que le responda. Si es urgente, escríbanos a ${EMPRESA.correo}.`;
     try {
-      await enviar(phone, texto);
-      await logMessage(phone, 'out', texto);
+      const r = await enviar(phone, texto);
+      const sid = r && /^(SM|MM)[0-9a-f]{32}$/i.test(r.sid || '') ? r.sid : null;
+      await logMessage(phone, 'out', texto, { sid, tipo: 'respuesta' });
     } catch (_) { /* si Twilio no responde, la conversación igual quedó en Inicio */ }
   };
 }

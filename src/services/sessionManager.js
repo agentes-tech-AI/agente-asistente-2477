@@ -60,9 +60,11 @@ async function updateSession(phone, updates) {
   try { await getRedis().del(`sess:${phone}`); } catch (_) {}
 }
 
-async function logMessage(phone, direction, body) {
+// extra (solo mensajes enviados por la API de Twilio): sid, tipo ('respuesta' | 'aviso') y caso avisado
+async function logMessage(phone, direction, body, { sid = null, tipo = null, caso = null } = {}) {
   try {
-    await execute('INSERT INTO messages (phone,direction,body) VALUES ($1,$2,$3)', [phone, direction, (body||'').substring(0,4000)]);
+    await execute('INSERT INTO messages (phone,direction,body,sid,tipo,caso_number) VALUES ($1,$2,$3,$4,$5,$6)',
+      [phone, direction, (body||'').substring(0,4000), sid, tipo, caso]);
   } catch (e) { console.error('[DB] Error log:', e.message); }
 }
 

@@ -46,6 +46,17 @@ Las respuestas a preguntas libres siguen este orden: IA → preguntas frecuentes
 
 Con `PROCESAMIENTO_ASINCRONO=0` vuelve a responder dentro de la petición, como antes. También responde así si la cola no puede guardar el mensaje, por ejemplo mientras la base de datos arranca.
 
+**Entregas y plantillas (desde diciembre de 2026).** Cada mensaje que sale por la API de Twilio pide un `statusCallback`, y Twilio informa a `/webhook/estado` (con firma) si se envió, se entregó, se leyó o no llegó:
+
+1. El estado queda en el mensaje (`messages.entrega`, con el código de error de WhatsApp) y solo avanza: un «enviado» que llega tarde no tapa un «leído».
+2. Las respuestas del asistente se marcan `tipo='respuesta'`, y los avisos de caso `tipo='aviso'` con su número de caso.
+3. Si una respuesta del asistente no llega, la conversación aparece en Inicio con el motivo «falla técnica».
+4. Si un aviso de caso no llega, aparece en Inicio durante 7 días, hasta que llegue un aviso posterior del mismo caso.
+5. En el chat y en el historial del caso se ve cada mensaje como enviado, entregado, leído o no llegó (con el motivo).
+6. **Configuración → WhatsApp** muestra el resumen de 30 días y los mensajes que no llegaron. También muestra si Meta aprobó cada plantilla de aviso, con su categoría (utilidad o marketing) y su texto, para confirmar que no tenga promociones.
+
+Fuera de las 24 h desde el último mensaje del cliente, WhatsApp solo entrega plantillas aprobadas (error 63016). Desde octubre de 2026 una plantilla de marketing se cobra y Meta puede no entregarla (error 63049).
+
 ## 4. Niveles de prueba
 
 | Nivel | Qué prueba | Archivos | Necesita | Cuándo |
@@ -53,6 +64,7 @@ Con `PROCESAMIENTO_ASINCRONO=0` vuelve a responder dentro de la petición, como 
 | **N1** Comprensión | Intención y datos de cada frase; correo, celular, caso, nombre; cuándo se consulta a la IA; validación y respaldo de la IA (simulada) | `test/nlu.test.js`, `test/corpus-nlu.json` | Nada (sin base de datos ni IA) | En cada cambio: `npm test` y en cada PR (GitHub Actions «Pruebas») |
 | **N2** Conversaciones completas | Mensajes sucesivos como en WhatsApp: respuestas, estados y datos guardados | `test/conversacion.test.js`, `test/apoyo-bd.js` | PostgreSQL de pruebas; IA simulada | En cada cambio: `npm test` y en cada PR |
 | **N2** Cola de mensajes | Confirmación inmediata, mensajes repetidos, ráfagas, un turno a la vez, reintentos, fallas y mensajes retomados al arrancar | `test/cola.test.js` | PostgreSQL de pruebas; Twilio simulado | En cada cambio: `npm test` y en cada PR |
+| **N2** Entregas y plantillas | `statusCallback` en cada envío, firma en `/webhook/estado`, estado que solo avanza, avisos y respuestas que no llegaron, resumen y revisión de plantillas | `test/entregas.test.js` | PostgreSQL de pruebas; Twilio simulado | En cada cambio: `npm test` y en cada PR |
 | **N3** Precisión con la IA real | Corpus completo contra Azure Foundry; precisión de intenciones ≥ 90 % | `scripts/evaluar-nlu.js` | Credenciales de Azure Foundry (unas 75 llamadas, costo mínimo) | Antes de desplegar cambios en `nlu.js`, en el prompt o en el modelo |
 | **N4** Prueba manual en WhatsApp | El guion de la sección 7 con un número real | — | Número de WhatsApp de pruebas (o sandbox de Twilio) apuntando a un entorno de pruebas | Antes de pasar a producción |
 | **N5** Monitoreo en producción | Mensajes no entendidos, intenciones más frecuentes, uso de la IA | App Insights y tabla `messages` | Acceso a Azure | Cada semana durante el primer mes; luego cada mes |
@@ -293,6 +305,15 @@ union
 | order by veces desc
 ```
 
+**Mensajes que no llegaron**, por tipo y código de error de WhatsApp (63016: fuera de las 24 h sin plantilla; 63049: Meta no entregó un mensaje de marketing; 63003 y 63024: número sin WhatsApp o inválido). `sin_registro` son los avisos al equipo, que no se guardan en Conversaciones:
+
+```kusto
+customEvents
+| where timestamp > ago(30d) and name == "MensajeNoEntregado"
+| summarize veces = count() by tipo = tostring(customDimensions.tipo), error = tostring(customDimensions.error)
+| order by veces desc
+```
+
 **Intentos de ver casos ajenos:**
 
 ```kusto
@@ -314,6 +335,7 @@ customEvents
 | `AGRUPAR_MS` | `3000` | Espera por si el cliente sigue escribiendo |
 | `AGRUPAR_MAX_MS` | `8000` | Espera máxima desde el primer mensaje de la ráfaga |
 | `INDICADOR_ESCRIBIENDO` | `1` | `0` no muestra «escribiendo…» (función en beta de Twilio) |
+| `TWILIO_STATUS_CALLBACK_URL` | `/webhook/estado` del mismo servidor | Dónde informa Twilio si cada mensaje llegó; sin URL pública (desarrollo local) no se pide |
 | `TYPING_DELAY_MS` | `0` | Pausa «escribiendo…» antes de responder; desactivada por defecto |
 | `UMBRAL_NLU` | `0.9` | Precisión mínima de `evaluar-nlu` |
 
@@ -324,6 +346,8 @@ customEvents
 | La IA tarda y Twilio corta la respuesta | El webhook confirma al instante y responde después por la API (cola); tiempos límite de la IA y presupuesto de 12 s; respaldo con reglas y preguntas frecuentes |
 | Twilio entrega dos veces el mismo mensaje | `MessageSid` único en `mensajes_entrantes`: el repetido se descarta |
 | Un reinicio o despliegue deja mensajes sin responder | Quedan pendientes en `mensajes_entrantes` y se retoman al arrancar y cada minuto |
+| Un aviso de caso no llega (fuera de las 24 h, plantilla no aprobada o clasificada como marketing) | `statusCallback`: el aviso que no llegó aparece en Inicio y en Configuración → WhatsApp, que también muestra si cada plantilla está aprobada y su categoría |
+| Twilio informa el estado antes de que el envío quede guardado | Si el mensaje aún no figura, se reintenta a los 3 s; el estado solo avanza, así que el orden de llegada no importa |
 | La IA entiende mal o inventa datos | Validación de los datos contra el mensaje, lista cerrada de intenciones y dispositivos, corpus y evaluación N3 |
 | La IA inventa datos de la empresa (dirección, teléfono, correo, web) | Datos oficiales en las instrucciones, regla «no inventar», temperatura 0,2 y filtro que descarta la respuesta si trae un dato que no está en sus fuentes (D1–D7) |
 | Mayor costo de IA | Los mensajes inequívocos (números, saludos, correos, «sí» al confirmar) no llaman a la IA; la clasificación es un JSON corto con `gpt-4o-mini` |

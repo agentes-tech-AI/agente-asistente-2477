@@ -11,6 +11,7 @@ const { logMessage } = require('./sessionManager');
 const { labelEstadoCaso, ESTADO_ENTREGADO } = require('./estados');
 const { trackEvent, trackException } = require('../config/azure');
 const { idCliente } = require('./privacidad');
+const { urlEstado, revisarPlantillas } = require('./entregas');
 
 const SITE_URL = 'https://recuperotusdatos.com';
 
@@ -18,6 +19,14 @@ let client = null;
 function getClient() {
   if (!client) client = twilio(process.env.TWILIO_ACCOUNT_SID, process.env.TWILIO_AUTH_TOKEN);
   return client;
+}
+// Solo pruebas: reemplaza el cliente de Twilio por uno simulado (null vuelve al real)
+function usarClienteTwilio(c) { client = c; }
+
+// Cada envío pide a Twilio que informe si llegó (services/entregas.js). Sin URL pública, no se pide.
+function conConfirmacion(params) {
+  const url = urlEstado();
+  return url ? { ...params, statusCallback: url } : params;
 }
 
 // Convierte lo guardado en un caso/ticket a una dirección de WhatsApp válida:
@@ -81,14 +90,15 @@ function mensajeEntregado(caso, estado) {
   );
 }
 
-async function enviarWhatsApp(to, body, contentSid, variables) {
+// registro: { tipo, caso } para seguir la entrega en el panel (por ejemplo, tipo 'aviso' del caso X)
+async function enviarWhatsApp(to, body, contentSid, variables, { tipo = null, caso = null } = {}) {
   const from = process.env.TWILIO_WHATSAPP_NUMBER;
   if (!from) return { ok: false, error: 'TWILIO_WHATSAPP_NUMBER no configurado' };
 
   // Modo simulación (desarrollo/pruebas): registra el mensaje sin llamar a Twilio
   if (process.env.NOTIFICACIONES_DRY_RUN === '1') {
     console.log(`[NOTIF] (simulado) → ${idCliente(to)}`);
-    await logMessage(to, 'out', body);
+    await logMessage(to, 'out', body, { tipo, caso });
     return { ok: true, sid: 'dry-run', to };
   }
 
@@ -96,8 +106,8 @@ async function enviarWhatsApp(to, body, contentSid, variables) {
   if (contentSid) { params.contentSid = contentSid; params.contentVariables = JSON.stringify(variables || {}); }
   else params.body = body;
 
-  const msg = await getClient().messages.create(params);
-  await logMessage(to, 'out', body);
+  const msg = await getClient().messages.create(conConfirmacion(params));
+  await logMessage(to, 'out', body, { sid: msg.sid, tipo, caso });
   console.log(`[NOTIF] → ${idCliente(to)} (${msg.sid})`);
   return { ok: true, sid: msg.sid, to };
 }
@@ -118,7 +128,7 @@ async function notificarCaso(casoNumber, tipo) {
     const contentSid = tipo === 'creado' ? process.env.TWILIO_CONTENT_SID_CASO_CREADO : process.env.TWILIO_CONTENT_SID_CASO_AVANCE;
     const variables  = { 1: caso.name || 'cliente', 2: caso.caso_number, 3: caso.ticket_number || '—', 4: estado };
 
-    const r = await enviarWhatsApp(to, body, contentSid || null, variables);
+    const r = await enviarWhatsApp(to, body, contentSid || null, variables, { tipo: 'aviso', caso: casoNumber });
     trackEvent('NotificacionCaso', { caso: casoNumber, tipo, cliente: idCliente(to), ok: String(r.ok) });
     return r;
   } catch (err) {
@@ -140,9 +150,9 @@ async function avisarEquipo(texto) {
   for (const to of destinos) {
     try {
       if (process.env.NOTIFICACIONES_DRY_RUN === '1') console.log(`[AVISO-EQUIPO] (simulado) → ${idCliente(to)}`);
-      else await getClient().messages.create(contentSid
+      else await getClient().messages.create(conConfirmacion(contentSid
         ? { from, to, contentSid, contentVariables: JSON.stringify({ 1: texto }) }
-        : { from, to, body: texto });
+        : { from, to, body: texto }));
       enviados++;
     } catch (err) {
       console.warn('[AVISO-EQUIPO] No se pudo enviar:', err.message);
@@ -161,7 +171,7 @@ async function responderWhatsApp(to, body, from) {
     console.log(`[RESPUESTA] (simulada) → ${idCliente(to)}`);
     return { sid: 'dry-run' };
   }
-  return getClient().messages.create({ from: origen, to, body });
+  return getClient().messages.create(conConfirmacion({ from: origen, to, body }));
 }
 
 // «Escribiendo…» mientras se prepara la respuesta: Twilio (beta pública) lo muestra hasta que llega la
@@ -190,4 +200,13 @@ async function indicarEscribiendo(phone, messageSid) {
   }
 }
 
-module.exports = { notificarCaso, enviarWhatsApp, destinoWhatsApp, avisarEquipo, responderWhatsApp, indicarEscribiendo };
+// Plantillas de los avisos: ¿Meta las aprobó y en qué categoría? Sin credenciales de Twilio no se consulta.
+function plantillasWhatsApp() {
+  const conCredenciales = process.env.TWILIO_ACCOUNT_SID && process.env.TWILIO_AUTH_TOKEN;
+  return revisarPlantillas(client || (conCredenciales ? getClient() : null));
+}
+
+module.exports = {
+  notificarCaso, enviarWhatsApp, destinoWhatsApp, avisarEquipo, responderWhatsApp, indicarEscribiendo,
+  plantillasWhatsApp, usarClienteTwilio,
+};

@@ -3,7 +3,8 @@ const express = require('express');
 const router  = express.Router();
 const { query, execute, queryOne, nextCasoNumber } = require('../data/database');
 const { estadoInicial, validarAvanceEstado, ESTADO_ENTREGADO } = require('../services/estados');
-const { notificarCaso, destinoWhatsApp } = require('../services/notifier');
+const { notificarCaso, destinoWhatsApp, plantillasWhatsApp } = require('../services/notifier');
+const entregas = require('../services/entregas');
 const ses = require('../services/sesiones');
 const { cerrarDerivacion } = require('../services/derivaciones');
 const { getRedis, ultimoErrorRedis } = require('../services/redisClient');
@@ -231,7 +232,7 @@ router.delete('/usuarios/:id', soloAdmin, wrap(async (req, res) => {
 // Las consultas van en paralelo y los conteos de casos salen de una sola pasada por la tabla
 // (antes eran unas 20 consultas, una tras otra).
 router.get('/stats', wrap(async (req, res) => {
-  const [[totales], [casos], porEtapa, leads, casosAtrasados, casosSinTecnico, casosListos, solicitudesSinAtender, derivaciones] = await Promise.all([
+  const [[totales], [casos], porEtapa, leads, casosAtrasados, casosSinTecnico, casosListos, solicitudesSinAtender, derivaciones, avisosNoEntregados] = await Promise.all([
     query(`SELECT
         (SELECT COUNT(*) FROM conversations)::int AS convs,
         (SELECT COUNT(*) FROM messages)::int AS msgs,
@@ -270,6 +271,8 @@ router.get('/stats', wrap(async (req, res) => {
     query(`SELECT c.phone,c.contact_phone,c.name,c.ticket_number,c.espera_motivo,c.espera_desde,
         (SELECT m.body FROM messages m WHERE m.phone=c.phone AND m.direction='in' ORDER BY m.created_at DESC, m.id DESC LIMIT 1) AS ultimo_mensaje
       FROM conversations c WHERE c.espera_motivo IS NOT NULL ORDER BY c.espera_desde LIMIT 20`),
+    // Avisos de caso que WhatsApp no entregó (el cliente no se enteró del avance)
+    entregas.avisosNoEntregados(),
   ]);
 
   res.json({
@@ -283,8 +286,18 @@ router.get('/stats', wrap(async (req, res) => {
       casos_entregados_30d: casos.entregados_30d, solicitudes_30d: totales.solicitudes_30d, solicitudes_con_caso_30d: totales.con_caso_30d,
     },
     por_etapa: porEtapa,
-    atencion: { derivaciones, casos_fuera_de_plazo: casosAtrasados, casos_sin_tecnico: casosSinTecnico, casos_listos: casosListos, solicitudes_sin_atender: solicitudesSinAtender },
+    atencion: { derivaciones, avisos_no_entregados: avisosNoEntregados, casos_fuera_de_plazo: casosAtrasados, casos_sin_tecnico: casosSinTecnico, casos_listos: casosListos, solicitudes_sin_atender: solicitudesSinAtender },
   });
+}));
+
+// ── WHATSAPP: ENTREGAS Y PLANTILLAS ───────────────────────
+// ¿Llegan los mensajes? Resumen de 30 días, últimos que no llegaron y estado de las plantillas en Meta
+// (se consulta a Twilio con las credenciales del servidor; no devuelve ninguna clave).
+router.get('/whatsapp', wrap(async (req, res) => {
+  const [resumen, fallas, plantillas] = await Promise.all([
+    entregas.resumenEntregas(), entregas.fallasRecientes(), plantillasWhatsApp(),
+  ]);
+  res.json({ confirmacion_activa: !!entregas.urlEstado(), resumen, fallas, plantillas });
 }));
 
 // ── BÚSQUEDA GLOBAL (Ctrl K) ──────────────────────────────
@@ -347,7 +360,7 @@ router.get('/casos/:num', wrap(async (req, res) => {
     ? await queryOne('SELECT phone,name,email,state,contact_phone,ticket_number,updated_at FROM conversations WHERE phone=$1', [telefonoChat])
     : null;
   const mensajes = telefonoChat
-    ? await query(`SELECT * FROM (SELECT id,direction,body,created_at FROM messages WHERE phone=$1 ORDER BY created_at DESC, id DESC LIMIT 200) m
+    ? await query(`SELECT * FROM (SELECT id,direction,body,created_at,tipo,caso_number,entrega,entrega_error,entrega_en FROM messages WHERE phone=$1 ORDER BY created_at DESC, id DESC LIMIT 200) m
         ORDER BY created_at ASC, id ASC`, [telefonoChat])
     : [];
   const otros_casos = await query(`SELECT c.caso_number,c.device,c.status,c.pago,c.created_at FROM casos c

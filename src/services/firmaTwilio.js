@@ -11,7 +11,11 @@ const debeValidar = (env = process.env) => !!env.WEBSITE_HOSTNAME || env.NODE_EN
 function urlsCandidatas(req, env = process.env) {
   const ruta = req.originalUrl || req.url || '/';
   const urls = new Set();
-  if (env.TWILIO_WEBHOOK_URL) urls.add(env.TWILIO_WEBHOOK_URL);
+  if (env.TWILIO_WEBHOOK_URL) {
+    urls.add(env.TWILIO_WEBHOOK_URL);
+    try { urls.add(new URL(ruta, env.TWILIO_WEBHOOK_URL).href); } catch (_) { /* URL inválida */ }
+  }
+  if (env.TWILIO_STATUS_CALLBACK_URL) urls.add(env.TWILIO_STATUS_CALLBACK_URL);
   const hosts = [env.WEBSITE_HOSTNAME, String(req.headers['x-forwarded-host'] || '').split(',')[0].trim(), req.headers.host];
   for (const h of hosts) if (h) urls.add(`https://${h}${ruta}`);
   return [...urls];

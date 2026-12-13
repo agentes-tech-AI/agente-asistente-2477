@@ -3,6 +3,7 @@ import { obtener, crear, usuarioActual } from '../api.js';
 import { html, pintar, hace, leerResumen, chipUrgencia, telefonoVisible, icono, avisarCambio, conEspera, aviso } from '../ui.js';
 import { cargarCatalogos, etapas, nombreEtapa, ENTREGADO } from '../catalogos.js';
 import { abrirFormularioCaso, abrirSolicitud, baseCasoDesdeSolicitud } from '../formularios.js';
+import { motivoEntrega } from '../entregas.js';
 
 function saludo() {
   const h = new Date().getHours();
@@ -42,6 +43,11 @@ export async function mostrar(el, { vigente }) {
       detalle: `${d.ticket_number ? 'Ticket ' + d.ticket_number + ' · ' : ''}${telefonoVisible(d)} · espera ${hace(d.espera_desde)}${d.ultimo_mensaje ? ' · «' + d.ultimo_mensaje.slice(0, 80) + '»' : ''}`,
       accion: html`<span class="acciones"><a class="btn btn-chico btn-p" href="#/conversaciones/${encodeURIComponent(d.phone)}">Ver chat</a>
         <button type="button" class="btn btn-chico" data-atendida="${d.phone}">Marcar atendida</button></span>` })),
+    // Avisos de caso que WhatsApp no entregó: el cliente no sabe del avance
+    ...(a.avisos_no_entregados || []).map(v => ({ color: '#C0392B',
+      titulo: html`El aviso del caso <a href="#/casos/${encodeURIComponent(v.caso_number)}">${v.caso_number}</a> no llegó a ${v.name || 'el cliente'}`,
+      detalle: `${v.device || 'Equipo'} · ${motivoEntrega(v.entrega_error)} · ${hace(v.entrega_en)}. Avísele por otro medio o reenvíe el aviso desde el caso.`,
+      accion: html`<a class="btn btn-chico" href="#/casos/${encodeURIComponent(v.caso_number)}">Abrir</a>` })),
     ...(a.casos_fuera_de_plazo || []).map(c => ({ color: '#C0392B', titulo: html`<a href="#/casos/${encodeURIComponent(c.caso_number)}">${c.caso_number}</a> · ${c.device || 'Equipo'} lleva ${c.dias_abierto} días abierto`, detalle: `${c.name || 'Cliente'} · ${nombreEtapa(c.status)} · ${c.technician || 'Sin asignar'}`, accion: html`<a class="btn btn-chico" href="#/casos/${encodeURIComponent(c.caso_number)}">Abrir</a>` })),
     ...(a.solicitudes_sin_atender || []).map(t => {
       const r = leerResumen(t.summary);

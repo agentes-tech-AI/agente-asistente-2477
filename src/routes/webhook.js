@@ -9,6 +9,7 @@ const twilio  = require('twilio');
 const { validarFirmaTwilio } = require('../services/firmaTwilio');
 const { idCliente } = require('../services/privacidad');
 const { trackEvent, trackException } = require('../config/azure');
+const { procesarEstado } = require('../services/entregas');
 
 const asincronoActivo = () => process.env.PROCESAMIENTO_ASINCRONO !== '0';
 
@@ -17,8 +18,16 @@ function responderTwiml(res, twiml) {
   res.end(twiml.toString());
 }
 
-function crearWebhook({ handleMessage, cola = null }) {
+function crearWebhook({ handleMessage, cola = null, esperaEstadoMs = 3000 }) {
   const router = express.Router();
+
+  // Estado de entrega de lo que se envió (statusCallback, ver services/entregas.js): enviado, entregado,
+  // leído o no llegó. Twilio solo necesita el 200; el estado se guarda después.
+  router.post('/webhook/estado', validarFirmaTwilio, (req, res) => {
+    res.status(200).end();
+    procesarEstado(req.body || {}, { esperaMs: esperaEstadoMs })
+      .catch(err => console.error('[ENTREGA] No se pudo registrar el estado:', err.message));
+  });
 
   router.post('/webhook', validarFirmaTwilio, async (req, res) => {
     const inicio = Date.now();
