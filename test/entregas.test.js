@@ -270,4 +270,25 @@ describe('Lo que ve el equipo', () => {
     const p = await notifier.plantillasWhatsApp();
     assert.deepEqual(p.map(x => x.estado), ['sin_configurar', 'sin_configurar', 'sin_configurar']);
   });
+
+  prueba('el aviso al equipo figura desactivado mientras no haya números del equipo', async () => {
+    const antes = process.env.AVISO_EQUIPO_WHATSAPP;
+    try {
+      delete process.env.AVISO_EQUIPO_WHATSAPP;
+      let equipo = (await notifier.plantillasWhatsApp()).find(x => x.clave === 'aviso_equipo');
+      assert.equal(equipo.activo, false);
+      assert.deepEqual(await notifier.avisarEquipo('prueba'), { ok: false, skipped: true }, 'no envía nada');
+
+      process.env.AVISO_EQUIPO_WHATSAPP = 'no-es-numero';
+      equipo = (await notifier.plantillasWhatsApp()).find(x => x.clave === 'aviso_equipo');
+      assert.equal(equipo.activo, false, 'un valor que no es número no lo activa');
+
+      process.env.AVISO_EQUIPO_WHATSAPP = '+51 987 654 321';
+      const lista = await notifier.plantillasWhatsApp();
+      assert.equal(lista.find(x => x.clave === 'aviso_equipo').activo, true);
+      assert.ok(lista.filter(x => x.clave !== 'aviso_equipo').every(x => !('activo' in x)), 'solo el aviso al equipo lo lleva');
+    } finally {
+      if (antes === undefined) delete process.env.AVISO_EQUIPO_WHATSAPP; else process.env.AVISO_EQUIPO_WHATSAPP = antes;
+    }
+  });
 });
