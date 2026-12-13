@@ -133,6 +133,13 @@ async function initSchema() {
     )`);
 
   await execute(`CREATE INDEX IF NOT EXISTS idx_msg_phone ON messages(phone, created_at DESC)`);
+  // ¿Llegó cada mensaje? (services/entregas.js): SID de Twilio, tipo ('respuesta' del asistente o 'aviso'
+  // de caso), caso avisado y el último estado que informó Twilio (sent, delivered, read, undelivered, failed)
+  for (const col of ['sid TEXT', 'tipo TEXT', 'caso_number TEXT', 'entrega TEXT', 'entrega_error TEXT', 'entrega_en TIMESTAMPTZ']) {
+    await execute(`ALTER TABLE messages ADD COLUMN IF NOT EXISTS ${col} DEFAULT NULL`).catch(()=>{});
+  }
+  await execute(`CREATE INDEX IF NOT EXISTS idx_msg_sid ON messages(sid) WHERE sid IS NOT NULL`).catch(()=>{});
+  await execute(`CREATE INDEX IF NOT EXISTS idx_msg_aviso ON messages(caso_number, id) WHERE tipo='aviso'`).catch(()=>{});
 
   // Cola de mensajes entrantes (services/colaMensajes.js): el webhook confirma a Twilio al instante y el
   // mensaje se responde después. message_sid único = un mensaje que Twilio entrega dos veces se descarta.

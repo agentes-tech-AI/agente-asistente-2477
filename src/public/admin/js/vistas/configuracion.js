@@ -1,7 +1,9 @@
-// Configuración: servicios y precios, preguntas frecuentes, equipo y catálogos (técnicos, síntomas, etapas, pagos) y usuarios.
+// Configuración: servicios y precios, preguntas frecuentes, equipo y catálogos (técnicos, síntomas, etapas, pagos),
+// WhatsApp (entregas y plantillas) y usuarios.
 import { obtener, crear, actualizar, borrar, esAdmin, usuarioActual } from '../api.js';
-import { html, pintar, abrirDialogo, confirmar, leerCampos, conEspera, aviso, soles, icono } from '../ui.js';
+import { html, pintar, abrirDialogo, confirmar, leerCampos, conEspera, aviso, soles, icono, fmtFechaHora, telefonoVisible } from '../ui.js';
 import { cargarCatalogos } from '../catalogos.js';
+import { motivoEntrega } from '../entregas.js';
 
 const CATEGORIAS = { disco: 'Discos', flash: 'USB y memorias', servidor: 'Servidores y RAID', movil: 'Celulares', diagnostico: 'Diagnóstico' };
 const COLORES = { bn: 'Gris', by: 'Ámbar', bg: 'Verde', br: 'Rojo', bt: 'Turquesa' };
@@ -248,8 +250,62 @@ async function usuarios(el, vigente) {
   });
 }
 
+// ── WhatsApp: ¿llegan los mensajes y están aprobadas las plantillas? ──
+const ESTADO_PLANTILLA = {
+  approved: ['verde', 'Aprobada'], pending: ['ambar', 'En revisión'], received: ['ambar', 'En revisión'],
+  rejected: ['rojo', 'Rechazada'], paused: ['rojo', 'Pausada por Meta'], disabled: ['rojo', 'Desactivada por Meta'],
+  unsubmitted: ['ambar', 'No enviada a Meta'], sin_configurar: ['gris', 'Sin configurar'],
+  sin_consultar: ['gris', 'Sin credenciales de Twilio'], error: ['rojo', 'No se pudo revisar'],
+};
+const CATEGORIA = { UTILITY: ['verde', 'Utilidad'], MARKETING: ['ambar', 'Marketing'], AUTHENTICATION: ['gris', 'Autenticación'] };
+// Palabras que suelen hacer que Meta clasifique un aviso como marketing (se cobra y puede no llegar)
+const PROMOCIONAL = /descuento|promoci|oferta|gratis|\d+\s*%|aprovech|últimos días|no te pierdas/i;
+
+function notaPlantilla(p) {
+  if (p.estado === 'sin_configurar') return 'Se envía como texto libre: solo llega si el cliente escribió en las últimas 24 h.';
+  if (p.estado === 'error') return p.error;
+  if (p.estado === 'rejected' && p.motivo_rechazo) return 'Motivo: ' + p.motivo_rechazo;
+  if (p.categoria === 'MARKETING') return 'Meta la clasificó como marketing: cuesta más y puede no entregarse. Conviene redactarla como aviso del caso, sin promociones.';
+  if (p.texto && PROMOCIONAL.test(p.texto)) return 'El texto tiene palabras promocionales: Meta podría pasarla a marketing.';
+  return '';
+}
+
+async function whatsapp(el, vigente) {
+  const d = await obtener('/whatsapp');
+  if (!vigente()) return;
+  const r = d.resumen || {};
+  const fila = (titulo, x = {}) => html`<tr><td data-label="Tipo"><b>${titulo}</b></td><td data-label="Enviados" class="num">${x.enviados || 0}</td>
+    <td data-label="Entregados" class="num">${x.entregados || 0}</td><td data-label="Leídos" class="num">${x.leidos || 0}</td>
+    <td data-label="No llegaron" class="num">${x.no_llegaron ? html`<span class="chip rojo">${x.no_llegaron}</span>` : 0}</td>
+    <td data-label="Sin confirmar" class="num">${x.sin_confirmar || 0}</td></tr>`;
+  const chip = ([clase, texto]) => html`<span class="chip ${clase}">${texto}</span>`;
+  pintar(el, html`
+    <div class="encabezado"><div><h1>WhatsApp</h1><p>Si los mensajes llegan a los clientes y si las plantillas de los avisos están aprobadas.</p></div></div>
+    ${d.confirmacion_activa ? '' : html`<section class="tarjeta"><div class="tarjeta-cuerpo">El servidor no tiene una dirección pública configurada (TWILIO_WEBHOOK_URL), así que Twilio no puede informar si los mensajes llegan.</div></section>`}
+    <section class="tarjeta" aria-labelledby="t-entregas"><div class="tarjeta-cab"><h2 id="t-entregas">Entregas de los últimos 30 días</h2></div>
+      ${tabla([['Tipo', '30%'], ['Enviados', '14%'], ['Entregados', '14%'], ['Leídos', '14%'], ['No llegaron', '14%'], ['Sin confirmar', '14%']],
+        [fila('Avisos de caso', r.aviso), fila('Respuestas del asistente', r.respuesta)], '')}
+      <p class="tarjeta-cuerpo" style="margin:0;font-size:12px;color:var(--suave)">«Entregados» incluye los leídos. Solo cuentan los mensajes enviados desde que el panel registra las entregas.</p></section>
+    <section class="tarjeta" aria-labelledby="t-plantillas"><div class="tarjeta-cab"><h2 id="t-plantillas">Plantillas de los avisos</h2></div>
+      ${tabla([['Aviso', '24%'], ['Plantilla', '40%'], ['Estado en Meta', '18%'], ['Categoría', '18%']], (d.plantillas || []).map(p => {
+        const nota = notaPlantilla(p);
+        return html`<tr><td data-label="Aviso"><b>${p.aviso}</b><span class="sec"><code>${p.variable}</code></span></td>
+          <td data-label="Plantilla">${p.nombre ? html`<b>${p.nombre}</b>${p.idioma ? html` <span class="sec">${p.idioma}</span>` : ''}` : '—'}
+            ${p.texto ? html`<p class="texto-plantilla">${p.texto}</p>` : ''}${nota ? html`<span class="sec">${nota}</span>` : ''}</td>
+          <td data-label="Estado en Meta">${chip(ESTADO_PLANTILLA[p.estado] || ['gris', p.estado])}</td>
+          <td data-label="Categoría">${p.categoria ? chip(CATEGORIA[p.categoria] || ['gris', p.categoria]) : '—'}</td></tr>`;
+      }), 'No hay plantillas configuradas.')}</section>
+    <section class="tarjeta" aria-labelledby="t-fallas"><div class="tarjeta-cab"><h2 id="t-fallas">Mensajes que no llegaron (30 días)</h2></div>
+      ${tabla([['Fecha', '18%'], ['Cliente', '26%'], ['Mensaje', '20%'], ['Motivo', '36%']], (d.fallas || []).map(f => html`<tr>
+          <td data-label="Fecha">${fmtFechaHora(f.entrega_en || f.created_at)}</td>
+          <td data-label="Cliente"><a href="#/conversaciones/${encodeURIComponent(f.phone)}">${f.name || telefonoVisible(f)}</a></td>
+          <td data-label="Mensaje">${f.tipo === 'aviso' && f.caso_number ? html`Aviso del caso <a href="#/casos/${encodeURIComponent(f.caso_number)}">${f.caso_number}</a>` : 'Respuesta del asistente'}</td>
+          <td data-label="Motivo">${motivoEntrega(f.entrega_error)}</td></tr>`), 'Todos los mensajes llegaron.')}</section>`);
+}
+
 export async function mostrar(el, { m, vigente }) {
   const seccion = m[1];
+  if (seccion === 'whatsapp') return whatsapp(el, vigente);
   if (seccion === 'servicios') return servicios(el, vigente);
   if (seccion === 'faq') return faq(el, vigente);
   if (seccion === 'usuarios') return usuarios(el, vigente);

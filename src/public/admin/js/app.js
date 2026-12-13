@@ -17,7 +17,7 @@ const RUTAS = [
   { patron: /^\/casos$/, seccion: 'casos', vista: casos },
   { patron: /^\/casos\/([^/]+)$/, seccion: 'casos', vista: caso },
   { patron: /^\/conversaciones(?:\/(.+))?$/, seccion: 'conversaciones', vista: conversaciones },
-  { patron: /^\/configuracion\/(servicios|faq|equipo|usuarios)$/, seccion: m => 'configuracion/' + m[1], vista: configuracion },
+  { patron: /^\/configuracion\/(servicios|faq|equipo|usuarios|whatsapp)$/, seccion: m => 'configuracion/' + m[1], vista: configuracion },
 ];
 
 // Título fijo de la pestaña del navegador, en todas las pantallas

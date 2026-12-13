@@ -5,9 +5,10 @@ import { html, pintar, fmtFecha, fmtFechaHora, fmtHora, fmtDia, hace, chipDias, 
 import { cargarCatalogos, etapas, nombreEtapa, nombrePago, chipEtapa, chipPago, chipSolicitud, PASO_CONVERSACION,
   ENTREGADO, hayEtapaEntregado, casoActivo } from '../catalogos.js';
 import { abrirFormularioCaso, abrirCambioEtapa, abrirPago, verEvidencia, cuerpoCaso } from '../formularios.js';
+import { marcaEntrega, chipEntrega, noLlego } from '../entregas.js';
 
-// Avisos automáticos que el sistema envió al cliente (se reconocen por su encabezado)
-const esAviso = m => m.direction === 'out' && /Caso registrado|Avance de su caso|Equipo entregado/i.test(m.body || '');
+// Avisos automáticos que el sistema envió al cliente (tipo 'aviso'; los anteriores se reconocen por su encabezado)
+const esAviso = m => m.direction === 'out' && (m.tipo === 'aviso' || /Caso registrado|Avance de su caso|Equipo entregado/i.test(m.body || ''));
 const estadoDelAviso = body => ((/ha pasado a:\s*\*([^*]+)\*/.exec(body || '') || /Estado:\s*\*([^*]+)\*/.exec(body || '') || [])[1] || '').trim();
 
 function pasos(caso) {
@@ -32,7 +33,7 @@ function historial(d) {
   eventos.push({ fecha: caso.created_at, quien: 'RC', color: 'gris', texto: html`Se creó el caso <b>${caso.caso_number}</b>${caso.ticket_number ? html` desde la solicitud ${caso.ticket_number}` : ''}` });
   mensajes.filter(esAviso).forEach(m => {
     const est = estadoDelAviso(m.body);
-    eventos.push({ fecha: m.created_at, quien: 'WA', color: 'verde', texto: html`Aviso por WhatsApp al cliente${est ? html`: <b>${est}</b>` : ''}`, cita: m.body });
+    eventos.push({ fecha: m.created_at, quien: 'WA', color: noLlego(m) ? 'rojo' : 'verde', texto: html`Aviso por WhatsApp al cliente${est ? html`: <b>${est}</b>` : ''} ${chipEntrega(m)}`, cita: m.body });
   });
   // Últimos mensajes del cliente desde que se creó el caso (la conversación completa está en su pestaña)
   const desde = new Date(caso.created_at).getTime();
@@ -60,7 +61,7 @@ export function chat(mensajes, nombre) {
     const sep = d !== dia ? html`<div class="separador-dia">${d}</div>` : '';
     dia = d;
     const salida = m.direction !== 'in';
-    return html`${sep}<div class="burbuja ${salida ? 'salida' : ''}">${salida ? html`<span class="quien">${esAviso(m) ? 'Aviso automático' : 'Asistente'}</span>` : html`<span class="solo-lector">${nombre || 'Cliente'}:</span>`}${textoWhatsApp(m.body)}<time datetime="${m.created_at}">${fmtHora(m.created_at)}</time></div>`;
+    return html`${sep}<div class="burbuja ${salida ? 'salida' : ''} ${noLlego(m) ? 'no-llego' : ''}">${salida ? html`<span class="quien">${esAviso(m) ? 'Aviso automático' : 'Asistente'}</span>` : html`<span class="solo-lector">${nombre || 'Cliente'}:</span>`}${textoWhatsApp(m.body)}<time datetime="${m.created_at}">${fmtHora(m.created_at)}</time>${salida ? marcaEntrega(m) : ''}</div>`;
   })}</div>`;
 }
 
