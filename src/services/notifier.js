@@ -141,8 +141,13 @@ async function notificarCaso(casoNumber, tipo) {
 // Aviso al equipo (por ejemplo, un cliente pidió un especialista) a los WhatsApp de AVISO_EQUIPO_WHATSAPP,
 // separados por coma. Fuera de las 24 h desde el último mensaje de ese número, WhatsApp exige una plantilla
 // aprobada: AVISO_EQUIPO_CONTENT_SID con la variable {{1}} = texto del aviso. No se guarda en Conversaciones.
+// Sin números en AVISO_EQUIPO_WHATSAPP no se envía nada (sin costo): el equipo ve las derivaciones en el panel.
+function destinosEquipo() {
+  return String(process.env.AVISO_EQUIPO_WHATSAPP || '').split(',').map(destinoWhatsApp).filter(Boolean);
+}
+
 async function avisarEquipo(texto) {
-  const destinos = String(process.env.AVISO_EQUIPO_WHATSAPP || '').split(',').map(destinoWhatsApp).filter(Boolean);
+  const destinos = destinosEquipo();
   const from = process.env.TWILIO_WHATSAPP_NUMBER;
   if (!destinos.length || !from) return { ok: false, skipped: true };
   const contentSid = process.env.AVISO_EQUIPO_CONTENT_SID;
@@ -201,9 +206,12 @@ async function indicarEscribiendo(phone, messageSid) {
 }
 
 // Plantillas de los avisos: ¿Meta las aprobó y en qué categoría? Sin credenciales de Twilio no se consulta.
-function plantillasWhatsApp() {
+// El aviso al equipo lleva "activo": si hay números del equipo a los que enviarlo.
+async function plantillasWhatsApp() {
   const conCredenciales = process.env.TWILIO_ACCOUNT_SID && process.env.TWILIO_AUTH_TOKEN;
-  return revisarPlantillas(client || (conCredenciales ? getClient() : null));
+  const lista = await revisarPlantillas(client || (conCredenciales ? getClient() : null));
+  const activo = destinosEquipo().length > 0;
+  return lista.map(p => (p.clave === 'aviso_equipo' ? { ...p, activo } : p));
 }
 
 module.exports = {

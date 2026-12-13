@@ -261,8 +261,14 @@ const CATEGORIA = { UTILITY: ['verde', 'Utilidad'], MARKETING: ['ambar', 'Market
 // Palabras que suelen hacer que Meta clasifique un aviso como marketing (se cobra y puede no llegar)
 const PROMOCIONAL = /descuento|promoci|oferta|gratis|\d+\s*%|aprovech|últimos días|no te pierdas/i;
 
+// El aviso al equipo está apagado si no hay números en AVISO_EQUIPO_WHATSAPP: no se envía nada ni se paga nada
+const equipoApagado = p => p.clave === 'aviso_equipo' && p.activo === false;
+
 function notaPlantilla(p) {
-  if (p.estado === 'sin_configurar') return 'Se envía como texto libre: solo llega si el cliente escribió en las últimas 24 h.';
+  if (equipoApagado(p)) return 'Desactivado: no se envía nada por WhatsApp, así que no tiene costo. Las derivaciones se ven en Inicio → Requiere atención.';
+  if (p.estado === 'sin_configurar') return p.clave === 'aviso_equipo'
+    ? 'Se envía como texto libre: solo le llega a quien del equipo haya escrito a este número en las últimas 24 h.'
+    : 'Se envía como texto libre: solo llega si el cliente escribió en las últimas 24 h.';
   if (p.estado === 'error') return p.error;
   if (p.estado === 'rejected' && p.motivo_rechazo) return 'Motivo: ' + p.motivo_rechazo;
   if (p.categoria === 'MARKETING') return 'Meta la clasificó como marketing: cuesta más y puede no entregarse. Conviene redactarla como aviso del caso, sin promociones.';
@@ -292,7 +298,7 @@ async function whatsapp(el, vigente) {
         return html`<tr><td data-label="Aviso"><b>${p.aviso}</b><span class="sec"><code>${p.variable}</code></span></td>
           <td data-label="Plantilla">${p.nombre ? html`<b>${p.nombre}</b>${p.idioma ? html` <span class="sec">${p.idioma}</span>` : ''}` : '—'}
             ${p.texto ? html`<p class="texto-plantilla">${p.texto}</p>` : ''}${nota ? html`<span class="sec">${nota}</span>` : ''}</td>
-          <td data-label="Estado en Meta">${chip(ESTADO_PLANTILLA[p.estado] || ['gris', p.estado])}</td>
+          <td data-label="Estado en Meta">${chip(equipoApagado(p) && p.estado === 'sin_configurar' ? ['gris', 'Desactivado'] : ESTADO_PLANTILLA[p.estado] || ['gris', p.estado])}</td>
           <td data-label="Categoría">${p.categoria ? chip(CATEGORIA[p.categoria] || ['gris', p.categoria]) : '—'}</td></tr>`;
       }), 'No hay plantillas configuradas.')}</section>
     <section class="tarjeta" aria-labelledby="t-fallas"><div class="tarjeta-cab"><h2 id="t-fallas">Mensajes que no llegaron (30 días)</h2></div>
